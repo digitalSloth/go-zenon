@@ -36,11 +36,11 @@ func TestAcceptBatch_CreditRejectionKeepsEarlierAssetUncredited(t *testing.T) {
 
 	err := submitBatch(t, storage, submitHeight0, batchSpec{
 		domain: batchDomain, first: 0, last: 1,
-		summary: flowSummary(flowEntry(lowAsset, creditFor(lowAsset, znn, 5, 3), 0), flowEntry(highAsset, creditFor(highAsset, znn, 5, 3), 0)),
+		summary: flowSummary(flowEntry(lowAsset, creditFor(lowAsset, znn, 5, 2), 0), flowEntry(highAsset, creditFor(highAsset, znn, 6, 3), 0)),
 	})
 	expectErr(t, "second asset over", err, constants.ErrSettlementInvalidAssetFlow)
-	if got := creditedOf(t, storage, batchDomain, znn); got != 0 {
-		t.Fatalf("ZNN credited %d want 0", got)
+	if got := creditedOf(t, storage, batchDomain, lowAsset); got != 0 {
+		t.Fatalf("first asset credited %d want 0", got)
 	}
 	if !hasInput(t, storage, batchDomain, 0) || !hasInput(t, storage, batchDomain, 1) {
 		t.Fatal("a rejected batch deleted records")
