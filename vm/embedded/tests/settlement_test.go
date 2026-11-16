@@ -3129,3 +3129,114 @@ func TestSettlement_RegisterDomain_Phase1RuntimeConfigValues(t *testing.T) {
 		t.Fatalf("got %+v want %+v", *got, want)
 	}
 }
+
+func TestSettlement_SetAssetConfig_RejectsAssetsWithoutAnEmbeddedOwner(t *testing.T) {
+	z := newSettlementZenon(t)
+	constants.MinSoftDelay = 10
+	registerDomains(t, z, 1)
+
+	unknown := assetIdFor(types.ZenonTokenStandard{9, 9, 9})
+	settlementCall(t, z, setAssetConfigStep(g.User5.Address, 1, unknown, big.NewInt(1000)), constants.ErrForbiddenParam)
+	if _, err := assetConfigOf(t, z, 1, unknown); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no record, got %v", err)
+	}
+
+	notAZts := types.Hash{0x01}
+	settlementRejectedAtSend(z, setAssetConfigStep(g.User5.Address, 1, notAZts, big.NewInt(1000)))
+}
+
+func TestSettlement_SetAssetConfig_AcceptsUserTokenOnceOwnedByEmbeddedContract(t *testing.T) {
+	z := newSettlementZenon(t)
+	constants.MinSoftDelay = 10
+	registerDomains(t, z, 1)
+	zts := issueUserToken(t, z)
+	asset := assetIdFor(zts)
+
+	settlementCall(t, z, setAssetConfigStep(g.User5.Address, 1, asset, big.NewInt(1000)), constants.ErrForbiddenParam)
+	moveTokenToBridge(t, z, zts)
+	configureAsset(t, z, 1, asset)
+	config, err := assetConfigOf(t, z, 1, asset)
+	common.FailIfErr(t, err)
+	if config.MaxBatchWithdrawal.Cmp(big.NewInt(1000)) != 0 {
+		t.Fatalf("expected cap 1000, got %v", config.MaxBatchWithdrawal)
+	}
+}
+
+func TestSettlement_Deposit_ClassifiesEachDomainSeparately(t *testing.T) {
+	z := newSettlementZenon(t)
+	constants.MinSoftDelay = 10
+	registerDomains(t, z, 1, 2)
+	zts := issueUserToken(t, z)
+	asset := assetIdFor(zts)
+	target := types.Hash{0x07}
+	user := g.User1.Address
+
+	settlementCall(t, z, depositStep(user, zts, 10, 2, target, 5000), nil)
+	moveTokenToBridge(t, z, zts)
+
+	settlementCall(t, z, depositStep(user, zts, 5, 1, target, 5000), constants.ErrInvalidToken)
+	autoreceive(t, z, user)
+	if _, err := assetConfigOf(t, z, 1, asset); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no record in domain 1, got %v", err)
+	}
+	settlementCall(t, z, depositStep(user, zts, 5, 2, target, 5000), nil)
+	config, err := assetConfigOf(t, z, 2, asset)
+	common.FailIfErr(t, err)
+	if config.MaxBatchWithdrawal.Cmp(common.BigP256m1) != 0 {
+		t.Fatalf("expected record to stay uncapped, got %v", config.MaxBatchWithdrawal)
+	}
+	if got := totalDepositedOf(t, z, 2, asset); got.Cmp(big.NewInt(15)) != 0 {
+		t.Fatalf("expected TotalDeposited 15, got %v", got)
+	}
+}
+
+func TestSettlement_Deposit_UserTokenRejectedInputsWriteNoConfig(t *testing.T) {
+	z := newSettlementZenon(t)
+	constants.MinSoftDelay = 10
+	registerDomains(t, z, 1)
+	zts := issueUserToken(t, z)
+	asset := assetIdFor(zts)
+	target := types.Hash{0x07}
+	user := g.User1.Address
+
+	settlementCall(t, z, depositStep(user, zts, 10, 9, target, 5000), constants.ErrForbiddenParam)
+	autoreceive(t, z, user)
+	if _, err := assetConfigOf(t, z, 1, asset); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no record, got %v", err)
+	}
+	if got := inputCounterOf(t, z); got != 0 {
+		t.Fatalf("expected counter 0, got %d", got)
+	}
+	if got := totalDepositedOf(t, z, 1, asset); got.Sign() != 0 {
+		t.Fatalf("expected TotalDeposited 0, got %v", got)
+	}
+}
+
+func TestSettlement_CallL2_ValuelessCallWritesNoConfig(t *testing.T) {
+	z := newSettlementZenon(t)
+	constants.MinSoftDelay = 10
+	registerDomains(t, z, 1)
+	zts := issueUserToken(t, z)
+	asset := assetIdFor(zts)
+
+	settlementCall(t, z, callL2Step(g.User1.Address, zts, 0, 1, types.Hash{0x07}, 5000, []byte{0x01}), nil)
+	if _, err := assetConfigOf(t, z, 1, asset); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no record, got %v", err)
+	}
+}
+
+func TestSettlement_CallL2_EmbeddedOwnedTokenStaysAdminCapped(t *testing.T) {
+	z := newSettlementZenon(t)
+	constants.MinSoftDelay = 10
+	registerDomains(t, z, 1)
+	zts := issueUserToken(t, z)
+	moveTokenToBridge(t, z, zts)
+	asset := assetIdFor(zts)
+	user := g.User1.Address
+
+	settlementCall(t, z, callL2Step(user, zts, 10, 1, types.Hash{0x07}, 5000, []byte{0x01}), constants.ErrInvalidToken)
+	autoreceive(t, z, user)
+	if _, err := assetConfigOf(t, z, 1, asset); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no record, got %v", err)
+	}
+}
