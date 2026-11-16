@@ -718,7 +718,7 @@ func TestVerifyAssetFlowDeposits_Rejects(t *testing.T) {
 // Chunked-input records and payload fee
 // ============================================================================
 
-func deployTestHash(b byte) types.Hash {
+func testHash(b byte) types.Hash {
 	var h types.Hash
 	for i := range h {
 		h[i] = b
@@ -731,8 +731,8 @@ func deployTestHash(b byte) types.Hash {
 func seedChunkedInputRecord(t *testing.T, storage db.DB, caller types.Address, startHeight uint64, chunkCount uint32, filled ...int) *definition.ChunkedInputRecord {
 	t.Helper()
 	record := &definition.ChunkedInputRecord{
-		ChunkedInputRecordKey: definition.ChunkedInputRecordKey{DomainId: 1, Caller: caller, PayloadHash: deployTestHash(0xC0)},
-		TargetContract:        deployTestHash(0xD0),
+		ChunkedInputRecordKey: definition.ChunkedInputRecordKey{DomainId: 1, Caller: caller, PayloadHash: testHash(0xC0)},
+		TargetContract:        testHash(0xD0),
 		PlasmaLimit:           5000,
 		TotalSize:             100,
 		ChunkCount:            chunkCount,
@@ -743,7 +743,7 @@ func seedChunkedInputRecord(t *testing.T, storage db.DB, caller types.Address, s
 	for _, i := range filled {
 		chunk := &definition.ChunkedInputChunk{
 			ChunkedInputChunkKey: definition.ChunkedInputChunkKey{ChunkedInputRecordKey: record.ChunkedInputRecordKey, StartHeight: startHeight, ChunkIndex: uint32(i)},
-			ChunkHash:            deployTestHash(byte(0x10 + i)),
+			ChunkHash:            testHash(byte(0x10 + i)),
 		}
 		common.FailIfErr(t, chunk.Save(storage))
 	}
@@ -759,7 +759,7 @@ func expectErr(t *testing.T, label string, got, want error) {
 
 func TestGetLiveChunkedInputRecord_AbsentAndOtherCaller(t *testing.T) {
 	storage := feeTestStorage()
-	payloadHash := deployTestHash(0xC0)
+	payloadHash := testHash(0xC0)
 	_, err := getLiveChunkedInputRecord(storage, 1, feeTestAddress(0x0A), payloadHash, 10)
 	expectErr(t, "absent", err, constants.ErrDataNonExistent)
 
@@ -779,7 +779,7 @@ func TestGetLiveChunkedInputRecord_ExpiryBoundary(t *testing.T) {
 	storage := feeTestStorage()
 	caller := feeTestAddress(0x0A)
 	seedChunkedInputRecord(t, storage, caller, 100, 1)
-	payloadHash := deployTestHash(0xC0)
+	payloadHash := testHash(0xC0)
 
 	_, err := getLiveChunkedInputRecord(storage, 1, caller, payloadHash, 100+constants.ChunkedInputExpiryWindow-1)
 	common.FailIfErr(t, err)
@@ -792,7 +792,7 @@ func TestGetLiveChunkedInputRecord_ExpiryBoundary(t *testing.T) {
 func TestConsumeChunkedInputRecord_Rejections(t *testing.T) {
 	storage := feeTestStorage()
 	caller := feeTestAddress(0x0A)
-	payloadHash := deployTestHash(0xC0)
+	payloadHash := testHash(0xC0)
 	seedChunkedInputRecord(t, storage, caller, 10, 3, 0, 2)
 
 	_, err := consumeChunkedInputRecord(storage, 1, feeTestAddress(0x0B), payloadHash, 11)
@@ -812,7 +812,7 @@ func TestConsumeChunkedInputRecord_Rejections(t *testing.T) {
 func TestConsumeChunkedInputRecord_ReturnsAndDeletes(t *testing.T) {
 	storage := feeTestStorage()
 	caller := feeTestAddress(0x0A)
-	payloadHash := deployTestHash(0xC0)
+	payloadHash := testHash(0xC0)
 	seedChunkedInputRecord(t, storage, caller, 10, 3, 0, 1, 2)
 
 	record, err := consumeChunkedInputRecord(storage, 1, caller, payloadHash, 11)
@@ -842,7 +842,7 @@ func enqueueSeed(t *testing.T, storage db.DB, record *definition.ChunkedInputRec
 
 func hasChunkedInputRecord(t *testing.T, storage db.DB, caller types.Address) bool {
 	t.Helper()
-	_, err := definition.GetChunkedInputRecord(storage, 1, caller, deployTestHash(0xC0))
+	_, err := definition.GetChunkedInputRecord(storage, 1, caller, testHash(0xC0))
 	if err == constants.ErrDataNonExistent {
 		return false
 	}
@@ -853,7 +853,7 @@ func hasChunkedInputRecord(t *testing.T, storage db.DB, caller types.Address) bo
 func hasChunkedInputChunk(t *testing.T, storage db.DB, caller types.Address, startHeight uint64, index uint32) bool {
 	t.Helper()
 	key := definition.ChunkedInputChunkKey{
-		ChunkedInputRecordKey: definition.ChunkedInputRecordKey{DomainId: 1, Caller: caller, PayloadHash: deployTestHash(0xC0)},
+		ChunkedInputRecordKey: definition.ChunkedInputRecordKey{DomainId: 1, Caller: caller, PayloadHash: testHash(0xC0)},
 		StartHeight:           startHeight,
 		ChunkIndex:            index,
 	}
@@ -930,7 +930,7 @@ func TestSweepExpiredChunkedInputStarts_ConsumedRecordLeavesNothing(t *testing.T
 	w := uint64(constants.ChunkedInputExpiryWindow)
 	a := feeTestAddress(0x0A)
 	enqueueSeed(t, storage, seedChunkedInputRecord(t, storage, a, 10, 2, 0, 1))
-	_, err := consumeChunkedInputRecord(storage, 1, a, deployTestHash(0xC0), 11)
+	_, err := consumeChunkedInputRecord(storage, 1, a, testHash(0xC0), 11)
 	common.FailIfErr(t, err)
 
 	common.FailIfErr(t, sweepExpiredChunkedInputStarts(storage, 10+w))
@@ -953,7 +953,7 @@ func TestSweepExpiredChunkedInputStarts_KeepsRestartedRecord(t *testing.T) {
 	if head, _ := queueHead(t, storage); head != 1 {
 		t.Fatalf("head %d want 1", head)
 	}
-	record, err := definition.GetChunkedInputRecord(storage, 1, a, deployTestHash(0xC0))
+	record, err := definition.GetChunkedInputRecord(storage, 1, a, testHash(0xC0))
 	common.FailIfErr(t, err)
 	if record.StartHeight != 10+w || record.ReceivedCount != 1 {
 		t.Fatalf("unexpected record %+v", record)
@@ -997,7 +997,7 @@ func chunkedInputBase(t *testing.T, maxInputGas uint64, maxChunkedPayload uint32
 
 func chunkedInputFinalizeSend(t *testing.T, from types.Address, zts types.ZenonTokenStandard, amount int64) *nom.AccountBlock {
 	t.Helper()
-	data, err := definition.ABISettlement.PackMethod(definition.SettlementChunkedInputFinalizeMethodName, uint32(1), deployTestHash(0xC0))
+	data, err := definition.ABISettlement.PackMethod(definition.SettlementChunkedInputFinalizeMethodName, uint32(1), testHash(0xC0))
 	common.FailIfErr(t, err)
 	return &nom.AccountBlock{Address: from, TokenStandard: zts, Amount: big.NewInt(amount), Data: data}
 }
@@ -1059,7 +1059,7 @@ func TestChunkedInput_ReceiveRejections(t *testing.T) {
 		base, starter := chunkedInputBase(t, 4999, 262144)
 		attempt := db.DisableNotFound(base.Snapshot())
 		data, err := definition.ABISettlement.PackMethod(definition.SettlementChunkedInputChunkMethodName,
-			uint32(1), deployTestHash(0xC0), uint32(0), deployTestHash(0x01), []byte("chunk"))
+			uint32(1), testHash(0xC0), uint32(0), testHash(0x01), []byte("chunk"))
 		common.FailIfErr(t, err)
 		send := &nom.AccountBlock{Address: starter, Amount: big.NewInt(0), Data: data}
 		_, err = chunk.ReceiveBlock(&chunkedInputContext{storage: attempt, height: 11}, send)
@@ -1161,7 +1161,7 @@ func TestDecodeBatchCommitment_DecodesFields(t *testing.T) {
 		t.Fatalf("unexpected version %d or mode %d", entry.ProtocolVersion, entry.DaMode)
 	}
 	for i, h := range []types.Hash{entry.PreStateRoot, entry.PostStateRoot, entry.InputRoot, entry.ReceiptRoot, entry.EventRoot, entry.OutboxRoot, entry.DaHash} {
-		if h != deployTestHash(byte(i+1)) {
+		if h != testHash(byte(i+1)) {
 			t.Fatalf("hash %d: got %v", i, h)
 		}
 	}
@@ -1234,7 +1234,7 @@ func encodeCommitment(s batchSpec) []byte {
 	out = append(out, s.pre[:]...)
 	out = append(out, s.post[:]...)
 	for i := 0; i < 5; i++ {
-		out = append(out, deployTestHash(byte(0x30+i)).Bytes()...)
+		out = append(out, testHash(byte(0x30+i)).Bytes()...)
 	}
 	out = append(out, s.daMode)
 	out = append(out, s.executor[:]...)
@@ -1280,7 +1280,7 @@ func TestSubmitBatchValidateSendBlock(t *testing.T) {
 func TestAdmitInput_AssignsDomainOrdinals(t *testing.T) {
 	storage := feeTestStorage()
 	for i, domain := range []uint32{1, 2, 1, 2, 1} {
-		common.FailIfErr(t, admitInput(storage, domain, deployTestHash(byte(i+1)), types.ZeroHash, nil, nil))
+		common.FailIfErr(t, admitInput(storage, domain, testHash(byte(i+1)), types.ZeroHash, nil, nil))
 	}
 
 	for _, w := range []struct {
@@ -1289,11 +1289,11 @@ func TestAdmitInput_AssignsDomainOrdinals(t *testing.T) {
 		global  uint64
 		send    types.Hash
 	}{
-		{1, 0, 0, deployTestHash(1)},
-		{1, 1, 2, deployTestHash(3)},
-		{1, 2, 4, deployTestHash(5)},
-		{2, 0, 1, deployTestHash(2)},
-		{2, 1, 3, deployTestHash(4)},
+		{1, 0, 0, testHash(1)},
+		{1, 1, 2, testHash(3)},
+		{1, 2, 4, testHash(5)},
+		{2, 0, 1, testHash(2)},
+		{2, 1, 3, testHash(4)},
 	} {
 		o, err := definition.GetDomainInputOrdinal(storage, w.domain, w.ordinal)
 		common.FailIfErr(t, err)
@@ -1344,7 +1344,7 @@ func admitN(t *testing.T, storage db.DB, domain uint32, n int, fee int64) {
 	}
 }
 
-func rootOf(b byte) types.Hash { return deployTestHash(b) }
+func rootOf(b byte) types.Hash { return testHash(b) }
 
 // submitBatch decodes spec through the wire format and accepts it at height.
 func submitBatch(t *testing.T, storage db.DB, height uint64, spec batchSpec) error {
@@ -1832,7 +1832,7 @@ func (m wmsg) encode() []byte {
 
 // contractMsg is a contract-emitted withdrawal of amount ZNN.
 func contractMsg(input uint64, outbox uint32, to types.Address, amount int64) wmsg {
-	return wmsg{source: deployTestHash(0x77), input: input, outbox: outbox, recipient: to, amount: big.NewInt(amount)}
+	return wmsg{source: testHash(0x77), input: input, outbox: outbox, recipient: to, amount: big.NewInt(amount)}
 }
 
 // refundMsg is a runtime-emitted refund (zero source contract).
@@ -2049,7 +2049,7 @@ func TestOutboxProofRoot_Rejects(t *testing.T) {
 	badSide[4] = 2
 	manySteps := make([][]byte, 33)
 	for i := range manySteps {
-		manySteps[i] = step(0, deployTestHash(byte(i)))
+		manySteps[i] = step(0, testHash(byte(i)))
 	}
 
 	for _, c := range []struct {
@@ -2093,7 +2093,7 @@ func TestOutboxProofRoot_Rejects(t *testing.T) {
 func TestOutboxProofRoot_CountBoundaries(t *testing.T) {
 	steps := make([][]byte, 32)
 	for i := range steps {
-		steps[i] = step(byte(i%2), deployTestHash(byte(i)))
+		steps[i] = step(byte(i%2), testHash(byte(i)))
 	}
 	if _, err := outboxProofRoot([]byte("leaf"), proofOf(32, steps...)); err != nil {
 		t.Fatalf("32 steps are read: %v", err)
@@ -2128,7 +2128,7 @@ func TestOutboxId(t *testing.T) {
 
 func TestDecodeOutboxWithdrawal_DecodesFields(t *testing.T) {
 	m := wmsg{
-		source: deployTestHash(0x55), input: 0x0102030405060708, outbox: 0x0A0B0C0D,
+		source: testHash(0x55), input: 0x0102030405060708, outbox: 0x0A0B0C0D,
 		recipient: relayRecipientA, asset: qsrAssetId(),
 		amount: new(big.Int).Lsh(big.NewInt(3), 130),
 	}
@@ -2502,7 +2502,7 @@ func TestRegisterWithdrawal_RefundAndContractTotalsAreSeparate(t *testing.T) {
 }
 
 func TestRegisterWithdrawal_TotalsArePerBatchAndAsset(t *testing.T) {
-	zeroCredit := wmsg{source: deployTestHash(0x77), input: 0, outbox: 0, recipient: relayRecipientA, amount: big.NewInt(100)}
+	zeroCredit := wmsg{source: testHash(0x77), input: 0, outbox: 0, recipient: relayRecipientA, amount: big.NewInt(100)}
 	f := newRelayFixture(t, 100, 500, zeroCredit)
 	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 0))
 

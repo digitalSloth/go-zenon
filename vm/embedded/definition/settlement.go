@@ -1451,8 +1451,8 @@ func GetChunkedInputRecord(context db.DB, domainId uint32, caller types.Address,
 	}
 }
 
-// GetChunkedInputRecordsByCaller returns every chunked-input record of caller in
-// domainId in ascending payloadHash order.
+// GetChunkedInputRecordsByCaller returns every chunked-input record of
+// caller in domainId in ascending payloadHash order.
 func GetChunkedInputRecordsByCaller(context db.DB, domainId uint32, caller types.Address) ([]*ChunkedInputRecord, error) {
 	iterator := context.NewIterator(common.JoinBytes(chunkedInputRecordPrefix, uint32ToBytesBE(domainId), caller.Bytes()))
 	defer iterator.Release()
@@ -1500,8 +1500,8 @@ func (c *ChunkedInputChunk) Save(context db.DB) error {
 	return context.Put(c.Key(), data)
 }
 
-// GetChunkedInputChunk returns constants.ErrDataNonExistent when the entry is
-// absent.
+// GetChunkedInputChunk returns constants.ErrDataNonExistent when the
+// entry is absent.
 func GetChunkedInputChunk(context db.DB, key ChunkedInputChunkKey) (*ChunkedInputChunk, error) {
 	data, err := context.Get(key.Key())
 	if err != nil {
@@ -1518,9 +1518,9 @@ func GetChunkedInputChunk(context db.DB, key ChunkedInputChunkKey) (*ChunkedInpu
 	return chunk, nil
 }
 
-// DeleteChunkedInputChunks deletes every chunk entry of the attempt (record,
-// startHeight). It collects the keys first and deletes after the iterator
-// is released.
+// DeleteChunkedInputChunks deletes every chunk entry of the attempt
+// (record, startHeight). It collects the keys first and deletes after
+// the iterator is released.
 func DeleteChunkedInputChunks(context db.DB, record ChunkedInputRecordKey, startHeight uint64) error {
 	prefix := common.JoinBytes(chunkedInputChunkPrefix, uint32ToBytesBE(record.DomainId), record.Caller.Bytes(), record.PayloadHash.Bytes(), uint64ToBytesBE(startHeight))
 	iterator := context.NewIterator(prefix)
@@ -1545,7 +1545,8 @@ func DeleteChunkedInputChunks(context db.DB, record ChunkedInputRecordKey, start
 }
 
 // ============================================================================
-// Chunked-input start queue (global FIFO of started attempts): entries + head/tail meta
+// Chunked-input start queue (global FIFO of started attempts): entries
+// + head/tail meta
 // ============================================================================
 
 type ChunkedInputStartQueueEntry struct {
@@ -1640,10 +1641,10 @@ func EnqueueChunkedInputStart(context db.DB, entry *ChunkedInputStartQueueEntry)
 	return meta.Save(context)
 }
 
-// PeekChunkedInputStart returns the entry at the head of the start queue without
-// removing it. It reads the meta and then the head entry only, and never
-// iterates the entry prefix. Returns constants.ErrDataNonExistent when the
-// queue is empty.
+// PeekChunkedInputStart returns the entry at the head of the start
+// queue without removing it. It reads the meta and then the head entry
+// only, and never iterates the entry prefix. Returns
+// constants.ErrDataNonExistent when the queue is empty.
 func PeekChunkedInputStart(context db.DB) (*ChunkedInputStartQueueEntry, error) {
 	meta, err := GetChunkedInputStartQueueMeta(context)
 	if err != nil {
@@ -1655,9 +1656,9 @@ func PeekChunkedInputStart(context db.DB) (*ChunkedInputStartQueueEntry, error) 
 	return getChunkedInputStartQueueEntry(context, meta.Head)
 }
 
-// DequeueChunkedInputStart removes and returns the entry at the head of the start
-// queue, advancing the head cursor. Returns constants.ErrDataNonExistent
-// when the queue is empty.
+// DequeueChunkedInputStart removes and returns the entry at the head of
+// the start queue, advancing the head cursor. Returns
+// constants.ErrDataNonExistent when the queue is empty.
 func DequeueChunkedInputStart(context db.DB) (*ChunkedInputStartQueueEntry, error) {
 	entry, err := PeekChunkedInputStart(context)
 	if err != nil {

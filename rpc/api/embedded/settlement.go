@@ -597,8 +597,8 @@ func toSettlementBatch(entry *definition.BatchEntry, height uint64) *SettlementB
 }
 
 // toSettlementChunkedInputRecord applies the same expiry rule as the
-// chunked-input handlers: a record expires once the height reaches StartHeight plus
-// constants.ChunkedInputExpiryWindow.
+// chunked-input handlers: a record expires once the height reaches
+// StartHeight plus constants.ChunkedInputExpiryWindow.
 func toSettlementChunkedInputRecord(record *definition.ChunkedInputRecord, height uint64) *SettlementChunkedInputRecord {
 	expiresAt := record.StartHeight + constants.ChunkedInputExpiryWindow
 	return &SettlementChunkedInputRecord{
