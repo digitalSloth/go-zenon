@@ -3201,13 +3201,13 @@ func TestSettlement_Deposit_UserTokenRejectedInputsWriteNoConfig(t *testing.T) {
 
 	settlementCall(t, z, depositStep(user, zts, 10, 9, target, 5000), constants.ErrForbiddenParam)
 	autoreceive(t, z, user)
-	if _, err := assetConfigOf(t, z, 1, asset); err != constants.ErrDataNonExistent {
+	if _, err := assetConfigOf(t, z, 9, asset); err != constants.ErrDataNonExistent {
 		t.Fatalf("expected no record, got %v", err)
 	}
 	if got := inputCounterOf(t, z); got != 0 {
 		t.Fatalf("expected counter 0, got %d", got)
 	}
-	if got := totalDepositedOf(t, z, 1, asset); got.Sign() != 0 {
+	if got := totalDepositedOf(t, z, 9, asset); got.Sign() != 0 {
 		t.Fatalf("expected TotalDeposited 0, got %v", got)
 	}
 }
