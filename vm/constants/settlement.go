@@ -8,7 +8,7 @@ import (
 // Fixed Settlement protocol constants (sizes in bytes unless noted).
 const (
 	MaxOnChainCommitmentSize       = 1024 * 15 // 15 KiB
-	MaxCallPayload                 = 1024 * 8  // 8 KiB; WASM default of runtimeConfig.max_call_payload (SPEC §19.2); Settlement enforces the domain's value
+	MaxCallPayload                 = 1024 * 8  // 8 KiB; WASM default of runtimeConfig.max_call_payload; Settlement enforces the domain's value
 	MaxExecutionResult             = 1024 * 32 // 32 KiB
 	MaxBatchInputs                 = 64
 	MaxDeployChunkData             = 1024 * 15  // 15 KiB
