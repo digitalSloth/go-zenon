@@ -799,19 +799,36 @@ func feeEpochOf(height uint64) uint64 {
 	return height / constants.FeeEpochMomentums
 }
 
-// accrueBatchFees adds fee to the pending amount of
-// (feeEpochOf(entry.SubmittedAtHeight), entry.ExecutorPillar) and
-// queues that epoch.
+// accrueBatchFees adds fee, capped at the collected fees not yet
+// accrued, to the pending amount of
+// (feeEpochOf(entry.SubmittedAtHeight), entry.ExecutorPillar) and to
+// TotalFeesAccrued, and queues that epoch. Every burned or credited fee
+// was accrued first, so the cap keeps
+// TotalFeesBurned + TotalFeesCredited <= TotalFeesCollected whatever fee
+// the commitment claims.
 func accrueBatchFees(storage db.DB, entry *definition.BatchEntry, fee *big.Int) error {
 	epoch := feeEpochOf(entry.SubmittedAtHeight)
 
-	if fee.Sign() > 0 {
+	counters, err := definition.GetFeeCounters(storage)
+	if err != nil {
+		return err
+	}
+	amount := new(big.Int).Sub(counters.TotalFeesCollected, counters.TotalFeesAccrued)
+	if fee.Cmp(amount) < 0 {
+		amount.Set(fee)
+	}
+
+	if amount.Sign() > 0 {
 		pending, err := definition.GetPendingFee(storage, epoch, entry.ExecutorPillar)
 		if err != nil {
 			return err
 		}
-		pending.Amount.Add(pending.Amount, fee)
+		pending.Amount.Add(pending.Amount, amount)
 		if err := pending.Save(storage); err != nil {
+			return err
+		}
+		counters.TotalFeesAccrued.Add(counters.TotalFeesAccrued, amount)
+		if err := counters.Save(storage); err != nil {
 			return err
 		}
 	}
@@ -1468,38 +1485,33 @@ func (p *SettlementDepositMethod) ReceiveBlock(context vm_context.AccountVmConte
 // SubmitBatch
 // ============================================================================
 
-// commitmentVersions holds the nine version fields of a batch commitment
-// in wire order.
-var commitmentVersions = [9]uint16{
-	constants.SettlementProtocolVersion, constants.SettlementRuntimeProfileVersion,
-	constants.SettlementMeteringVersion, constants.SettlementSerializationVersion,
-	constants.SettlementStateDiffVersion, constants.SettlementExecutionResultVersion,
-	constants.SettlementReceiptVersion, constants.SettlementOutboxVersion,
-	constants.SettlementDAModeVersion,
-}
-
 const (
-	commitmentVersionBlockLen = 18
-	commitmentMinLen          = 303 // fixed fields plus the summary's u32 count
-	commitmentSummaryOffset   = 299
+	commitmentSummaryOffset = 223 // the asset flow summary's u32 count
+	commitmentSummaryBody   = 227 // its first entry
+	commitmentTailLen       = 36  // feeTotal and the proofData length
+	commitmentMinLen        = commitmentSummaryBody + commitmentTailLen
 )
 
-// decodeBatchCommitment decodes a big-endian batch commitment: nine u16
-// version fields, domainId (u32), batchId, firstInputSeq, lastInputSeq
-// (u64), seven 32-byte hashes (preStateRoot, postStateRoot, inputRoot,
-// receiptRoot, eventRoot, outboxRoot, DAHash), DAMode (u8), executorId
-// (20 bytes), submittedAtHeight (u64), the asset flow summary and a u32
-// proofData length that must be 0. It returns the entry, the executorId
-// and the wire submittedAtHeight, and checks neither of the last two.
+// decodeBatchCommitment decodes a big-endian protocol_version 2 batch
+// commitment: protocol_version, outbox_version, damode_version (u16
+// each), domainId (u32), batchId, firstInputSeq, lastInputSeq (u64),
+// five 32-byte hashes (preStateRoot, postStateRoot, receiptRoot,
+// outboxRoot, DAHash), DAMode (u8), executorId (20 bytes),
+// submittedAtHeight (u64), the asset flow summary, feeTotal (u256) and
+// a u32 proofData length that must be 0. It rejects any other
+// protocol_version before reading another field, an outbox_version or
+// damode_version other than the pinned ones, a non-empty proofData and
+// trailing bytes. It returns the entry, the executorId and the wire
+// submittedAtHeight, and checks neither of the last two.
 func decodeBatchCommitment(b []byte) (*definition.BatchEntry, types.Address, uint64, error) {
 	var executor types.Address
-	if len(b) < commitmentVersionBlockLen {
+	if len(b) < 2 || binary.BigEndian.Uint16(b[0:2]) != constants.SettlementProtocolVersion {
 		return nil, executor, 0, constants.ErrForbiddenParam
 	}
-	for i, want := range commitmentVersions {
-		if binary.BigEndian.Uint16(b[2*i:2*i+2]) != want {
-			return nil, executor, 0, constants.ErrForbiddenParam
-		}
+	if len(b) < 6 ||
+		binary.BigEndian.Uint16(b[2:4]) != constants.SettlementOutboxVersion ||
+		binary.BigEndian.Uint16(b[4:6]) != constants.SettlementDAModeVersion {
+		return nil, executor, 0, constants.ErrForbiddenParam
 	}
 	if len(b) < commitmentMinLen {
 		return nil, executor, 0, constants.ErrForbiddenParam
@@ -1507,39 +1519,40 @@ func decodeBatchCommitment(b []byte) (*definition.BatchEntry, types.Address, uin
 
 	entry := &definition.BatchEntry{
 		BatchEntryKey: definition.BatchEntryKey{
-			DomainId: binary.BigEndian.Uint32(b[18:22]),
-			BatchId:  binary.BigEndian.Uint64(b[22:30]),
+			DomainId: binary.BigEndian.Uint32(b[6:10]),
+			BatchId:  binary.BigEndian.Uint64(b[10:18]),
 		},
 		ProtocolVersion: binary.BigEndian.Uint16(b[0:2]),
-		FirstInputSeq:   binary.BigEndian.Uint64(b[30:38]),
-		LastInputSeq:    binary.BigEndian.Uint64(b[38:46]),
-		DaMode:          b[270],
+		FirstInputSeq:   binary.BigEndian.Uint64(b[18:26]),
+		LastInputSeq:    binary.BigEndian.Uint64(b[26:34]),
+		DaMode:          b[194],
 		ProofData:       []byte{},
 	}
 	hashes := []*types.Hash{
-		&entry.PreStateRoot, &entry.PostStateRoot, &entry.InputRoot, &entry.ReceiptRoot,
-		&entry.EventRoot, &entry.OutboxRoot, &entry.DaHash,
+		&entry.PreStateRoot, &entry.PostStateRoot, &entry.ReceiptRoot,
+		&entry.OutboxRoot, &entry.DaHash,
 	}
 	for i, h := range hashes {
-		copy(h[:], b[46+32*i:78+32*i])
+		copy(h[:], b[34+32*i:66+32*i])
 	}
-	copy(executor[:], b[271:291])
-	submittedAtHeight := binary.BigEndian.Uint64(b[291:299])
+	copy(executor[:], b[195:215])
+	submittedAtHeight := binary.BigEndian.Uint64(b[215:223])
 
-	n := uint64(binary.BigEndian.Uint32(b[commitmentSummaryOffset:commitmentMinLen]))
-	if n > constants.MaxAssetsPerBatch || uint64(len(b)-commitmentMinLen) < n*assetFlowEntrySize {
+	n := uint64(binary.BigEndian.Uint32(b[commitmentSummaryOffset:commitmentSummaryBody]))
+	if n > constants.MaxAssetsPerBatch || uint64(len(b)-commitmentSummaryBody) < n*assetFlowEntrySize {
 		return nil, executor, 0, constants.ErrSettlementInvalidAssetFlow
 	}
-	summaryEnd := commitmentMinLen + int(n)*assetFlowEntrySize
+	summaryEnd := commitmentSummaryBody + int(n)*assetFlowEntrySize
 	entry.AssetFlowSummary = b[commitmentSummaryOffset:summaryEnd]
 	if _, err := decodeAssetFlowSummary(entry.AssetFlowSummary); err != nil {
 		return nil, executor, 0, err
 	}
 
 	rest := b[summaryEnd:]
-	if len(rest) != 4 || binary.BigEndian.Uint32(rest) != 0 {
+	if len(rest) != commitmentTailLen || binary.BigEndian.Uint32(rest[32:36]) != 0 {
 		return nil, executor, 0, constants.ErrForbiddenParam
 	}
+	entry.FeeTotal = new(big.Int).SetBytes(rest[:32])
 	return entry, executor, submittedAtHeight, nil
 }
 
@@ -1579,7 +1592,7 @@ func collectBatchInputs(storage db.DB, domainId uint32, startOrdinal, firstInput
 // acceptBatch validates entry against the domain state and, when every
 // check passes, stores it, advances the domain cursor, deletes the
 // per-input records of the inputs it consumes, adds its deposit credits
-// to the cumulative totals and queues its fee epoch. The checks write
+// to the cumulative totals and accrues its feeTotal. The checks write
 // nothing, so a rejected batch changes no state.
 func acceptBatch(storage db.DB, height uint64, activePillars []*definition.PillarInfo, caller types.Address, entry *definition.BatchEntry) error {
 	paused, err := definition.IsSubmitPaused(storage, entry.DomainId)
@@ -1667,9 +1680,7 @@ func acceptBatch(storage db.DB, height uint64, activePillars []*definition.Pilla
 	if err := cursor.Save(storage); err != nil {
 		return err
 	}
-	// A protocol_version 1 commitment carries no fee total, so the
-	// batch accrues none.
-	return accrueBatchFees(storage, entry, new(big.Int))
+	return accrueBatchFees(storage, entry, entry.FeeTotal)
 }
 
 type SettlementSubmitBatchParam struct {

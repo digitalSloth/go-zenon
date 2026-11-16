@@ -130,14 +130,12 @@ func TestBatchEntry_RoundTrip(t *testing.T) {
 
 	entry := &BatchEntry{
 		BatchEntryKey:     BatchEntryKey{DomainId: 3, BatchId: 5},
-		ProtocolVersion:   1,
+		ProtocolVersion:   2,
 		FirstInputSeq:     100,
 		LastInputSeq:      163,
 		PreStateRoot:      hashFromByte(0x10),
 		PostStateRoot:     hashFromByte(0x11),
-		InputRoot:         hashFromByte(0x12),
 		ReceiptRoot:       hashFromByte(0x13),
-		EventRoot:         hashFromByte(0x14),
 		OutboxRoot:        hashFromByte(0x15),
 		DaHash:            hashFromByte(0x16),
 		DaMode:            1,
@@ -145,6 +143,7 @@ func TestBatchEntry_RoundTrip(t *testing.T) {
 		SubmittedAtHeight: 12345,
 		FinalizeAtHeight:  12400,
 		AssetFlowSummary:  []byte("asset-flow-summary-blob"),
+		FeeTotal:          big.NewInt(300),
 		ProofData:         []byte{},
 		State:             BatchStateSubmitted,
 	}
@@ -161,12 +160,15 @@ func TestBatchEntry_RoundTrip(t *testing.T) {
 	}
 	if got.ProtocolVersion != entry.ProtocolVersion || got.FirstInputSeq != entry.FirstInputSeq ||
 		got.LastInputSeq != entry.LastInputSeq || got.PreStateRoot != entry.PreStateRoot ||
-		got.PostStateRoot != entry.PostStateRoot || got.InputRoot != entry.InputRoot ||
-		got.ReceiptRoot != entry.ReceiptRoot || got.EventRoot != entry.EventRoot ||
+		got.PostStateRoot != entry.PostStateRoot ||
+		got.ReceiptRoot != entry.ReceiptRoot ||
 		got.OutboxRoot != entry.OutboxRoot || got.DaHash != entry.DaHash ||
 		got.DaMode != entry.DaMode || got.ExecutorPillar != entry.ExecutorPillar ||
 		got.SubmittedAtHeight != entry.SubmittedAtHeight || got.FinalizeAtHeight != entry.FinalizeAtHeight || got.State != entry.State {
 		t.Fatalf("field mismatch: got %+v want %+v", got, entry)
+	}
+	if got.FeeTotal.Cmp(entry.FeeTotal) != 0 {
+		t.Fatalf("feeTotal mismatch: got %v want %v", got.FeeTotal, entry.FeeTotal)
 	}
 	if string(got.AssetFlowSummary) != string(entry.AssetFlowSummary) {
 		t.Fatalf("assetFlowSummary mismatch: got %q want %q", got.AssetFlowSummary, entry.AssetFlowSummary)
@@ -998,7 +1000,8 @@ func TestFeeCounters_RoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if zero.TotalFeesCollected.Sign() != 0 || zero.TotalFeesBurned.Sign() != 0 ||
-		zero.TotalFeesCredited.Sign() != 0 || zero.TotalRewardsCollected.Sign() != 0 {
+		zero.TotalFeesCredited.Sign() != 0 || zero.TotalRewardsCollected.Sign() != 0 ||
+		zero.TotalFeesAccrued.Sign() != 0 {
 		t.Fatalf("expected zero counters, got %+v", zero)
 	}
 	counters := &FeeCounters{
@@ -1006,6 +1009,7 @@ func TestFeeCounters_RoundTrip(t *testing.T) {
 		TotalFeesBurned:       big.NewInt(2),
 		TotalFeesCredited:     big.NewInt(3),
 		TotalRewardsCollected: big.NewInt(4),
+		TotalFeesAccrued:      big.NewInt(5),
 	}
 	if err := counters.Save(memDb); err != nil {
 		t.Fatal(err)
@@ -1015,7 +1019,8 @@ func TestFeeCounters_RoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got.TotalFeesCollected.Int64() != 1 || got.TotalFeesBurned.Int64() != 2 ||
-		got.TotalFeesCredited.Int64() != 3 || got.TotalRewardsCollected.Int64() != 4 {
+		got.TotalFeesCredited.Int64() != 3 || got.TotalRewardsCollected.Int64() != 4 ||
+		got.TotalFeesAccrued.Int64() != 5 {
 		t.Fatalf("counters mismatch: %+v", got)
 	}
 }
@@ -1268,7 +1273,7 @@ func TestExportedVariableNames_DecodeEntries(t *testing.T) {
 	})
 	t.Run("BatchEntry", func(t *testing.T) {
 		store := newDb()
-		in := &BatchEntry{BatchEntryKey: BatchEntryKey{DomainId: 7, BatchId: 9}, LastInputSeq: 12, PostStateRoot: h, ExecutorPillar: "pillar-a", FinalizeAtHeight: 30, AssetFlowSummary: []byte{}, ProofData: []byte{}}
+		in := &BatchEntry{BatchEntryKey: BatchEntryKey{DomainId: 7, BatchId: 9}, LastInputSeq: 12, PostStateRoot: h, ExecutorPillar: "pillar-a", FinalizeAtHeight: 30, AssetFlowSummary: []byte{}, FeeTotal: big.NewInt(7), ProofData: []byte{}}
 		if err := in.Save(store); err != nil {
 			t.Fatal(err)
 		}
@@ -1276,7 +1281,7 @@ func TestExportedVariableNames_DecodeEntries(t *testing.T) {
 		if err := ABISettlement.UnpackVariable(out, BatchEntryVariableName, raw(t, store, in.Key())); err != nil {
 			t.Fatal(err)
 		}
-		if out.LastInputSeq != 12 || out.PostStateRoot != h || out.ExecutorPillar != "pillar-a" || out.FinalizeAtHeight != 30 {
+		if out.LastInputSeq != 12 || out.PostStateRoot != h || out.ExecutorPillar != "pillar-a" || out.FinalizeAtHeight != 30 || out.FeeTotal.Int64() != 7 {
 			t.Fatalf("got %+v", out)
 		}
 	})

@@ -133,7 +133,7 @@ func TestSettlement_ExecutorReadPathFixture(t *testing.T) {
 	}
 	root, proofs := outboxTree(leaves)
 	commitment := batchCommitment(1, 0, 0, 1, types.ZeroHash, hashFromByteForTest(0x51), g.User1.Address, withdrawalFlowSummary(150, 140))
-	copy(commitment[206:238], root.Bytes())
+	copy(commitment[130:162], root.Bytes())
 	settlementCall(t, z, submitBatchStep(g.User1.Address, commitment), nil)
 
 	// Finalize batch 0, then relay its first message.

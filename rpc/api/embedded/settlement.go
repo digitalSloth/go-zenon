@@ -79,9 +79,7 @@ type SettlementBatch struct {
 	LastInputSeq      uint64     `json:"lastInputSeq"`
 	PreStateRoot      types.Hash `json:"preStateRoot"`
 	PostStateRoot     types.Hash `json:"postStateRoot"`
-	InputRoot         types.Hash `json:"inputRoot"`
 	ReceiptRoot       types.Hash `json:"receiptRoot"`
-	EventRoot         types.Hash `json:"eventRoot"`
 	OutboxRoot        types.Hash `json:"outboxRoot"`
 	DaHash            types.Hash `json:"daHash"`
 	DaMode            uint8      `json:"daMode"`
@@ -89,6 +87,7 @@ type SettlementBatch struct {
 	SubmittedAtHeight uint64     `json:"submittedAtHeight"`
 	FinalizeAtHeight  uint64     `json:"finalizeAtHeight"`
 	AssetFlowSummary  []byte     `json:"assetFlowSummary"`
+	FeeTotal          string     `json:"feeTotal"`
 	ProofData         []byte     `json:"proofData"`
 	State             uint8      `json:"state"`
 	IsFinalized       bool       `json:"isFinalized"`
@@ -582,9 +581,7 @@ func toSettlementBatch(entry *definition.BatchEntry, height uint64) *SettlementB
 		LastInputSeq:      entry.LastInputSeq,
 		PreStateRoot:      entry.PreStateRoot,
 		PostStateRoot:     entry.PostStateRoot,
-		InputRoot:         entry.InputRoot,
 		ReceiptRoot:       entry.ReceiptRoot,
-		EventRoot:         entry.EventRoot,
 		OutboxRoot:        entry.OutboxRoot,
 		DaHash:            entry.DaHash,
 		DaMode:            entry.DaMode,
@@ -592,6 +589,7 @@ func toSettlementBatch(entry *definition.BatchEntry, height uint64) *SettlementB
 		SubmittedAtHeight: entry.SubmittedAtHeight,
 		FinalizeAtHeight:  entry.FinalizeAtHeight,
 		AssetFlowSummary:  entry.AssetFlowSummary,
+		FeeTotal:          entry.FeeTotal.String(),
 		ProofData:         entry.ProofData,
 		State:             entry.State,
 		IsFinalized:       entry.IsFinalized(height),

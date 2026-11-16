@@ -124,9 +124,7 @@ const (
 			{"name":"lastInputSeq","type":"uint64"},
 			{"name":"preStateRoot","type":"hash"},
 			{"name":"postStateRoot","type":"hash"},
-			{"name":"inputRoot","type":"hash"},
 			{"name":"receiptRoot","type":"hash"},
-			{"name":"eventRoot","type":"hash"},
 			{"name":"outboxRoot","type":"hash"},
 			{"name":"daHash","type":"hash"},
 			{"name":"daMode","type":"uint8"},
@@ -134,6 +132,7 @@ const (
 			{"name":"submittedAtHeight","type":"uint64"},
 			{"name":"finalizeAtHeight","type":"uint64"},
 			{"name":"assetFlowSummary","type":"bytes"},
+			{"name":"feeTotal","type":"uint256"},
 			{"name":"proofData","type":"bytes"},
 			{"name":"state","type":"uint8"}
 		]},
@@ -243,7 +242,8 @@ const (
 			{"name":"totalFeesCollected","type":"uint256"},
 			{"name":"totalFeesBurned","type":"uint256"},
 			{"name":"totalFeesCredited","type":"uint256"},
-			{"name":"totalRewardsCollected","type":"uint256"}
+			{"name":"totalRewardsCollected","type":"uint256"},
+			{"name":"totalFeesAccrued","type":"uint256"}
 		]},
 
 		{"type":"variable","name":"domainConfig","inputs":[
@@ -677,9 +677,7 @@ type BatchEntry struct {
 	LastInputSeq      uint64
 	PreStateRoot      types.Hash
 	PostStateRoot     types.Hash
-	InputRoot         types.Hash
 	ReceiptRoot       types.Hash
-	EventRoot         types.Hash
 	OutboxRoot        types.Hash
 	DaHash            types.Hash
 	DaMode            uint8
@@ -687,6 +685,7 @@ type BatchEntry struct {
 	SubmittedAtHeight uint64
 	FinalizeAtHeight  uint64
 	AssetFlowSummary  []byte
+	FeeTotal          *big.Int // the commitment's feeTotal as submitted; the accrued amount may be lower
 	ProofData         []byte
 	// State is the acceptance state; IsFinalized(height) is authoritative.
 	State uint8
@@ -698,6 +697,10 @@ func (b *BatchEntry) IsFinalized(height uint64) bool {
 }
 
 func (b *BatchEntry) Save(context db.DB) error {
+	feeTotal := b.FeeTotal
+	if feeTotal == nil {
+		feeTotal = new(big.Int)
+	}
 	data, err := ABISettlement.PackVariable(
 		BatchEntryVariableName,
 		b.ProtocolVersion,
@@ -705,9 +708,7 @@ func (b *BatchEntry) Save(context db.DB) error {
 		b.LastInputSeq,
 		b.PreStateRoot,
 		b.PostStateRoot,
-		b.InputRoot,
 		b.ReceiptRoot,
-		b.EventRoot,
 		b.OutboxRoot,
 		b.DaHash,
 		b.DaMode,
@@ -715,6 +716,7 @@ func (b *BatchEntry) Save(context db.DB) error {
 		b.SubmittedAtHeight,
 		b.FinalizeAtHeight,
 		b.AssetFlowSummary,
+		feeTotal,
 		b.ProofData,
 		b.State,
 	)
@@ -1917,6 +1919,7 @@ type FeeCounters struct {
 	TotalFeesBurned       *big.Int
 	TotalFeesCredited     *big.Int
 	TotalRewardsCollected *big.Int
+	TotalFeesAccrued      *big.Int // fees added to pending amounts; never above TotalFeesCollected
 }
 
 func (c *FeeCounters) Save(context db.DB) error {
@@ -1926,6 +1929,7 @@ func (c *FeeCounters) Save(context db.DB) error {
 		c.TotalFeesBurned,
 		c.TotalFeesCredited,
 		c.TotalRewardsCollected,
+		c.TotalFeesAccrued,
 	)
 	if err != nil {
 		return err
@@ -1943,6 +1947,7 @@ func GetFeeCounters(context db.DB) (*FeeCounters, error) {
 			TotalFeesBurned:       new(big.Int),
 			TotalFeesCredited:     new(big.Int),
 			TotalRewardsCollected: new(big.Int),
+			TotalFeesAccrued:      new(big.Int),
 		}, nil
 	} else {
 		counters := new(FeeCounters)

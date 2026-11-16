@@ -192,14 +192,12 @@ func TestSettlementRpc_Batches(t *testing.T) {
 		return fmt.Sprintf(`{
 			"domainId": 1,
 			"batchId": %d,
-			"protocolVersion": 1,
+			"protocolVersion": 2,
 			"firstInputSeq": %d,
 			"lastInputSeq": %d,
 			"preStateRoot": %q,
 			"postStateRoot": %q,
-			"inputRoot": %q,
 			"receiptRoot": %q,
-			"eventRoot": %q,
 			"outboxRoot": %q,
 			"daHash": %q,
 			"daMode": 0,
@@ -207,12 +205,13 @@ func TestSettlementRpc_Batches(t *testing.T) {
 			"submittedAtHeight": %d,
 			"finalizeAtHeight": %d,
 			"assetFlowSummary": %q,
+			"feeTotal": %q,
 			"proofData": %q,
 			"state": %d,
 			"isFinalized": %t
-		}`, e.BatchId, e.FirstInputSeq, e.LastInputSeq, e.PreStateRoot, e.PostStateRoot, e.InputRoot,
-			e.ReceiptRoot, e.EventRoot, e.OutboxRoot, e.DaHash, g.Pillar1Name, e.SubmittedAtHeight,
-			e.FinalizeAtHeight, base64Of(e.AssetFlowSummary), base64Of(e.ProofData), e.State, finalized)
+		}`, e.BatchId, e.FirstInputSeq, e.LastInputSeq, e.PreStateRoot, e.PostStateRoot,
+			e.ReceiptRoot, e.OutboxRoot, e.DaHash, g.Pillar1Name, e.SubmittedAtHeight,
+			e.FinalizeAtHeight, base64Of(e.AssetFlowSummary), e.FeeTotal.String(), base64Of(e.ProofData), e.State, finalized)
 	}
 
 	if b0.BatchId != 0 || b1.BatchId != 1 || b1.FinalizeAtHeight <= b0.FinalizeAtHeight {
