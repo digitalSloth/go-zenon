@@ -321,74 +321,76 @@ func TestReleaseQueue_FIFOOrder(t *testing.T) {
 	}
 }
 
-func TestDeployRecord_RoundTrip(t *testing.T) {
+func TestChunkedInputRecord_RoundTrip(t *testing.T) {
 	memDb := db.DisableNotFound(db.NewMemDB())
 	domainId := uint32(9)
-	codeHash := hashFromByte(0x70)
+	payloadHash := hashFromByte(0x70)
 
-	if _, err := GetDeployRecord(memDb, domainId, addressFromByte(0x72), codeHash); err != constants.ErrDataNonExistent {
+	if _, err := GetChunkedInputRecord(memDb, domainId, addressFromByte(0x72), payloadHash); err != constants.ErrDataNonExistent {
 		t.Fatalf("expected ErrDataNonExistent, got %v", err)
 	}
 
-	record := &DeployRecord{
-		DeployRecordKey: DeployRecordKey{DomainId: domainId, Deployer: addressFromByte(0x72), CodeHash: codeHash},
-		MetadataHash:    hashFromByte(0x71),
-		TotalSize:       123456,
-		ChunkCount:      9,
-		StartHeight:     555,
-		ReceivedCount:   4,
+	record := &ChunkedInputRecord{
+		ChunkedInputRecordKey: ChunkedInputRecordKey{DomainId: domainId, Caller: addressFromByte(0x72), PayloadHash: payloadHash},
+		TargetContract:        hashFromByte(0x71),
+		PlasmaLimit:           5000,
+		TotalSize:             123456,
+		ChunkCount:            9,
+		StartHeight:           555,
+		ReceivedCount:         4,
 	}
 	if err := record.Save(memDb); err != nil {
 		t.Fatal(err)
 	}
 
-	got, err := GetDeployRecord(memDb, domainId, addressFromByte(0x72), codeHash)
+	got, err := GetChunkedInputRecord(memDb, domainId, addressFromByte(0x72), payloadHash)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.CodeHash != codeHash || got.MetadataHash != record.MetadataHash ||
+	if got.PayloadHash != payloadHash || got.TargetContract != record.TargetContract ||
+		got.PlasmaLimit != record.PlasmaLimit ||
 		got.TotalSize != record.TotalSize || got.ChunkCount != record.ChunkCount ||
-		got.Deployer != record.Deployer || got.StartHeight != record.StartHeight ||
+		got.Caller != record.Caller || got.StartHeight != record.StartHeight ||
 		got.ReceivedCount != record.ReceivedCount {
-		t.Fatalf("deploy record mismatch: got %+v want %+v", got, record)
+		t.Fatalf("chunked-input record mismatch: got %+v want %+v", got, record)
 	}
 }
 
 func TestKeyPrefixes_NoCollisions(t *testing.T) {
 	prefixes := map[string][]byte{
-		"domainRecord":           domainRecordPrefix,
-		"batchEntry":             batchEntryPrefix,
-		"inputSequenceCursor":    inputSequenceCursorPrefix,
-		"receivedInputCounter":   receivedInputCounterKey,
-		"assignedIndexRecord":    assignedIndexRecordPrefix,
-		"cumulativeDepositTotal": cumulativeDepositTotalPrefix,
-		"conservationCounters":   conservationCountersPrefix,
-		"releaseQueueEntry":      releaseQueueEntryPrefix,
-		"releaseQueueMeta":       releaseQueueMetaPrefix,
-		"deployRecord":           deployRecordPrefix,
-		"processedOutbox":        processedOutboxPrefix,
-		"executorSetMember":      executorSetMemberPrefix,
-		"peripheryConfig":        peripheryConfigKey,
-		"pendingFee":             pendingFeePrefix,
-		"feeEpoch":               feeEpochPrefix,
-		"feeCounters":            feeCountersKey,
-		"assetRegistry":          assetRegistryPrefix,
-		"messageState":           messageStatePrefix,
-		"validityKeyRegistry":    validityKeyRegistryPrefix,
-		"globalPauseState":       globalPauseStateKey,
-		"domainPauseState":       domainPauseStatePrefix,
-		"escapeHatch":            escapeHatchPrefix,
-		"domainConfig":           domainConfigPrefix,
-		"assetConfig":            assetConfigPrefix,
-		"approvedDAModeSet":      approvedDAModeSetPrefix,
-		"domainCounter":          domainCounterKey,
-		"deployChunk":            deployChunkPrefix,
-		"deployStartQueueEntry":  deployStartQueueEntryPrefix,
-		"deployStartQueueMeta":   deployStartQueueMetaKey,
-		"domainInputCounter":     domainInputCounterPrefix,
-		"domainInputOrdinal":     domainInputOrdinalPrefix,
-		"releaseRateLimit":       releaseRateLimitPrefix,
-		"batchWithdrawalTotal":   batchWithdrawalTotalPrefix,
+		"domainRecord":                domainRecordPrefix,
+		"batchEntry":                  batchEntryPrefix,
+		"inputSequenceCursor":         inputSequenceCursorPrefix,
+		"receivedInputCounter":        receivedInputCounterKey,
+		"assignedIndexRecord":         assignedIndexRecordPrefix,
+		"cumulativeDepositTotal":      cumulativeDepositTotalPrefix,
+		"conservationCounters":        conservationCountersPrefix,
+		"releaseQueueEntry":           releaseQueueEntryPrefix,
+		"releaseQueueMeta":            releaseQueueMetaPrefix,
+		"chunkedInputRecord":          chunkedInputRecordPrefix,
+		"processedOutbox":             processedOutboxPrefix,
+		"executorSetMember":           executorSetMemberPrefix,
+		"peripheryConfig":             peripheryConfigKey,
+		"pendingFee":                  pendingFeePrefix,
+		"feeEpoch":                    feeEpochPrefix,
+		"feeCounters":                 feeCountersKey,
+		"assetRegistry":               assetRegistryPrefix,
+		"messageState":                messageStatePrefix,
+		"validityKeyRegistry":         validityKeyRegistryPrefix,
+		"globalPauseState":            globalPauseStateKey,
+		"domainPauseState":            domainPauseStatePrefix,
+		"escapeHatch":                 escapeHatchPrefix,
+		"domainConfig":                domainConfigPrefix,
+		"assetConfig":                 assetConfigPrefix,
+		"approvedDAModeSet":           approvedDAModeSetPrefix,
+		"domainCounter":               domainCounterKey,
+		"chunkedInputChunk":           chunkedInputChunkPrefix,
+		"chunkedInputStartQueueEntry": chunkedInputStartQueueEntryPrefix,
+		"chunkedInputStartQueueMeta":  chunkedInputStartQueueMetaKey,
+		"domainInputCounter":          domainInputCounterPrefix,
+		"domainInputOrdinal":          domainInputOrdinalPrefix,
+		"releaseRateLimit":            releaseRateLimitPrefix,
+		"batchWithdrawalTotal":        batchWithdrawalTotalPrefix,
 	}
 
 	seen := make(map[byte]string, len(prefixes))
@@ -913,7 +915,7 @@ func TestPeripheryConfig_RoundTrip(t *testing.T) {
 	if _, err := GetPeripheryConfig(memDb); err != constants.ErrDataNonExistent {
 		t.Fatalf("expected ErrDataNonExistent, got %v", err)
 	}
-	config := &PeripheryConfig{ZnnPerByteOfBytecode: big.NewInt(5), ZnnPerByteOfState: big.NewInt(9)}
+	config := &PeripheryConfig{ZnnPerByteOfPayload: big.NewInt(5), ZnnPerByteOfState: big.NewInt(9)}
 	if err := config.Save(memDb); err != nil {
 		t.Fatal(err)
 	}
@@ -921,7 +923,7 @@ func TestPeripheryConfig_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.ZnnPerByteOfBytecode.Cmp(big.NewInt(5)) != 0 || got.ZnnPerByteOfState.Cmp(big.NewInt(9)) != 0 {
+	if got.ZnnPerByteOfPayload.Cmp(big.NewInt(5)) != 0 || got.ZnnPerByteOfState.Cmp(big.NewInt(9)) != 0 {
 		t.Fatalf("config mismatch: %+v", got)
 	}
 }
@@ -1278,7 +1280,7 @@ func TestExportedKeyBuilders_MatchPrefixTable(t *testing.T) {
 	a := addressFromByte(0x72)
 	aHex := hex.EncodeToString(a.Bytes())
 	pillarHex := hex.EncodeToString(types.NewHash([]byte("pillar-a")).Bytes())
-	record := DeployRecordKey{DomainId: 7, Deployer: a, CodeHash: h}
+	record := ChunkedInputRecordKey{DomainId: 7, Caller: a, PayloadHash: h}
 
 	for _, row := range []struct {
 		name    string
@@ -1298,8 +1300,8 @@ func TestExportedKeyBuilders_MatchPrefixTable(t *testing.T) {
 		{"DomainRecordKey", (&DomainRecordKey{DomainId: 7}).Key(), "01" + "00000007"},
 		{"AssignedIndexRecordKey", (&AssignedIndexRecordKey{DomainId: 7, GlobalInputIndex: 9}).Key(), "05" + "00000007" + "0000000000000009"},
 		{"ReleaseQueueEntryKey", (&ReleaseQueueEntryKey{DomainId: 7, RegistrationIndex: 9}).Key(), "08" + "00000007" + "0000000000000009"},
-		{"DeployRecordKey", record.Key(), "0a" + "00000007" + aHex + hHex},
-		{"DeployChunkKey", (&DeployChunkKey{DeployRecordKey: record, StartHeight: 11, ChunkIndex: 3}).Key(), "1c" + "00000007" + aHex + hHex + "000000000000000b" + "00000003"},
+		{"ChunkedInputRecordKey", record.Key(), "0a" + "00000007" + aHex + hHex},
+		{"ChunkedInputChunkKey", (&ChunkedInputChunkKey{ChunkedInputRecordKey: record, StartHeight: 11, ChunkIndex: 3}).Key(), "1c" + "00000007" + aHex + hHex + "000000000000000b" + "00000003"},
 	} {
 		if got := hex.EncodeToString(row.got); got != row.wantHex {
 			t.Errorf("%s: got %s want %s", row.name, got, row.wantHex)
@@ -1614,5 +1616,44 @@ func TestComputeStfSpecHash_FoldsEveryRuntimeConfigByte(t *testing.T) {
 		if record(b).ComputeStfSpecHash() == want {
 			t.Fatalf("runtimeConfig byte %d must change the hash", i)
 		}
+	}
+}
+
+func TestChunkedInputRecord_InputEncoding(t *testing.T) {
+	record := &ChunkedInputRecord{
+		ChunkedInputRecordKey: ChunkedInputRecordKey{DomainId: 1, Caller: addressFromByte(0x27), PayloadHash: hashFromByte(0x26)},
+		TargetContract:        hashFromByte(0x25),
+		PlasmaLimit:           100,
+		TotalSize:             4096,
+		ChunkCount:            1,
+		StartHeight:           9,
+		ReceivedCount:         1,
+	}
+	source := hashFromByte(0x24)
+
+	want, err := hex.DecodeString("08" +
+		strings.Repeat("24", 32) + // source_account_block_hash
+		strings.Repeat("25", 32) + // target_contract
+		"0000000000000064" + // plasma_limit
+		strings.Repeat("26", 32) + // payload_hash
+		"0000000000001000") // total_size
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := record.InputEncoding(source)
+	if len(got) != 113 {
+		t.Fatalf("encoding length: got %d want 113", len(got))
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("encoding mismatch:\n got %x\nwant %x", got, want)
+	}
+
+	other := *record
+	other.Caller = addressFromByte(0x28)
+	other.ChunkCount = 7
+	other.StartHeight = 99
+	other.ReceivedCount = 7
+	if !bytes.Equal(other.InputEncoding(source), want) {
+		t.Fatal("encoding depends on Caller, ChunkCount, StartHeight or ReceivedCount")
 	}
 }

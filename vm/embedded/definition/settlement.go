@@ -26,7 +26,7 @@ const (
 			{"name":"pillarName","type":"string"},
 			{"name":"executorAddress","type":"address"}]},
 		{"type":"function","name":"SetPeripheryConfig","inputs":[
-			{"name":"znnPerByteOfBytecode","type":"uint256"},
+			{"name":"znnPerByteOfPayload","type":"uint256"},
 			{"name":"znnPerByteOfState","type":"uint256"}]},
 
 		{"type":"function","name":"RegisterDomain","inputs":[
@@ -75,35 +75,27 @@ const (
 			{"name":"batchId","type":"uint64"},
 			{"name":"message","type":"bytes"},
 			{"name":"inclusionProof","type":"bytes"}]},
-		{"type":"function","name":"DeployContractStart","inputs":[
+		{"type":"function","name":"ChunkedInputStart","inputs":[
 			{"name":"domainId","type":"uint32"},
-			{"name":"codeHash","type":"hash"},
-			{"name":"metadataHash","type":"hash"},
+			{"name":"targetContract","type":"hash"},
+			{"name":"plasmaLimit","type":"uint64"},
+			{"name":"payloadHash","type":"hash"},
 			{"name":"totalSize","type":"uint64"},
-			{"name":"chunkCount","type":"uint32"},
-			{"name":"metadata","type":"bytes"}]},
-		{"type":"function","name":"DeployContractChunk","inputs":[
+			{"name":"chunkCount","type":"uint32"}]},
+		{"type":"function","name":"ChunkedInputChunk","inputs":[
 			{"name":"domainId","type":"uint32"},
-			{"name":"codeHash","type":"hash"},
+			{"name":"payloadHash","type":"hash"},
 			{"name":"chunkIndex","type":"uint32"},
 			{"name":"chunkHash","type":"hash"},
 			{"name":"chunkData","type":"bytes"}]},
-		{"type":"function","name":"DeployContractFinalize","inputs":[
+		{"type":"function","name":"ChunkedInputFinalize","inputs":[
 			{"name":"domainId","type":"uint32"},
-			{"name":"codeHash","type":"hash"}]},
+			{"name":"payloadHash","type":"hash"}]},
 		{"type":"function","name":"CallL2","inputs":[
 			{"name":"domainId","type":"uint32"},
 			{"name":"targetContract","type":"hash"},
 			{"name":"plasmaLimit","type":"uint64"},
 			{"name":"payload","type":"bytes"}]},
-		{"type":"function","name":"UpgradeContract","inputs":[
-			{"name":"domainId","type":"uint32"},
-			{"name":"contractId","type":"hash"},
-			{"name":"newCodeHash","type":"hash"}]},
-		{"type":"function","name":"TransferContractOwnership","inputs":[
-			{"name":"domainId","type":"uint32"},
-			{"name":"contractId","type":"hash"},
-			{"name":"newOwner","type":"address"}]},
 		{"type":"function","name":"BuyStorage","inputs":[
 			{"name":"domainId","type":"uint32"},
 			{"name":"contractId","type":"hash"},
@@ -203,26 +195,27 @@ const (
 			{"name":"refundAmount","type":"uint256"}
 		]},
 
-		{"type":"variable","name":"deployRecord","inputs":[
-			{"name":"metadataHash","type":"hash"},
+		{"type":"variable","name":"chunkedInputRecord","inputs":[
+			{"name":"targetContract","type":"hash"},
+			{"name":"plasmaLimit","type":"uint64"},
 			{"name":"totalSize","type":"uint64"},
 			{"name":"chunkCount","type":"uint32"},
 			{"name":"startHeight","type":"uint64"},
 			{"name":"receivedCount","type":"uint32"}
 		]},
 
-		{"type":"variable","name":"deployChunk","inputs":[
+		{"type":"variable","name":"chunkedInputChunk","inputs":[
 			{"name":"chunkHash","type":"hash"}
 		]},
 
-		{"type":"variable","name":"deployStartQueueEntry","inputs":[
+		{"type":"variable","name":"chunkedInputStartQueueEntry","inputs":[
 			{"name":"domainId","type":"uint32"},
-			{"name":"deployer","type":"address"},
-			{"name":"codeHash","type":"hash"},
+			{"name":"caller","type":"address"},
+			{"name":"payloadHash","type":"hash"},
 			{"name":"startHeight","type":"uint64"}
 		]},
 
-		{"type":"variable","name":"deployStartQueueMeta","inputs":[
+		{"type":"variable","name":"chunkedInputStartQueueMeta","inputs":[
 			{"name":"head","type":"uint64"},
 			{"name":"tail","type":"uint64"}
 		]},
@@ -235,7 +228,7 @@ const (
 		]},
 
 		{"type":"variable","name":"peripheryConfig","inputs":[
-			{"name":"znnPerByteOfBytecode","type":"uint256"},
+			{"name":"znnPerByteOfPayload","type":"uint256"},
 			{"name":"znnPerByteOfState","type":"uint256"}
 		]},
 
@@ -322,45 +315,43 @@ const (
 	SettlementPauseMethodName  = "Pause"
 	SettlementCallL2MethodName = "CallL2"
 
-	SettlementDeployContractStartMethodName    = "DeployContractStart"
-	SettlementDeployContractChunkMethodName    = "DeployContractChunk"
-	SettlementDeployContractFinalizeMethodName = "DeployContractFinalize"
-	SettlementUpgradeContractMethodName        = "UpgradeContract"
+	SettlementChunkedInputStartMethodName    = "ChunkedInputStart"
+	SettlementChunkedInputChunkMethodName    = "ChunkedInputChunk"
+	SettlementChunkedInputFinalizeMethodName = "ChunkedInputFinalize"
 
-	SettlementTransferContractOwnershipMethodName = "TransferContractOwnership"
-	SettlementBuyStorageMethodName                = "BuyStorage"
+	SettlementBuyStorageMethodName = "BuyStorage"
 
-	DomainRecordVariableName             = "domainRecord"
-	BatchEntryVariableName               = "batchEntry"
-	InputSequenceCursorVariableName      = "inputSequenceCursor"
-	receivedInputCounterVariableName     = "receivedInputCounter"
-	DomainInputCounterVariableName       = "domainInputCounter"
-	DomainInputOrdinalVariableName       = "domainInputOrdinal"
-	assignedIndexRecordVariableName      = "assignedIndexRecord"
-	cumulativeDepositTotalVariableName   = "cumulativeDepositTotal"
-	conservationCountersVariableName     = "conservationCounters"
-	releaseQueueEntryVariableName        = "releaseQueueEntry"
-	ReleaseQueueMetaVariableName         = "releaseQueueMeta"
-	releaseRateLimitVariableName         = "releaseRateLimit"
-	batchWithdrawalTotalVariableName     = "batchWithdrawalTotal"
-	deployRecordVariableName             = "deployRecord"
-	deployChunkVariableName              = "deployChunk"
-	deployStartQueueEntryVariableName    = "deployStartQueueEntry"
-	deployStartQueueMetaVariableName     = "deployStartQueueMeta"
-	ExecutorSetMemberVariableName        = "executorSetMember"
-	peripheryConfigVariableName          = "peripheryConfig"
-	pendingFeeVariableName               = "pendingFee"
-	feeEpochVariableName                 = "feeEpoch"
-	feeCountersVariableName              = "feeCounters"
-	domainConfigVariableName             = "domainConfig"
-	AssetConfigVariableName              = "assetConfig"
-	approvedDAModeSetVariableName        = "approvedDAModeSet"
-	domainCounterVariableName            = "domainCounter"
-	PauseStateVariableName               = "pauseState"
-	escapeHatchRecordVariableName        = "escapeHatchRecord"
-	assetRegistryEntryVariableName       = "assetRegistryEntry"
-	messageStateVariableName             = "messageState"
-	validityKeyRegistryEntryVariableName = "validityKeyRegistryEntry"
+	DomainRecordVariableName                = "domainRecord"
+	BatchEntryVariableName                  = "batchEntry"
+	InputSequenceCursorVariableName         = "inputSequenceCursor"
+	receivedInputCounterVariableName        = "receivedInputCounter"
+	DomainInputCounterVariableName          = "domainInputCounter"
+	DomainInputOrdinalVariableName          = "domainInputOrdinal"
+	assignedIndexRecordVariableName         = "assignedIndexRecord"
+	cumulativeDepositTotalVariableName      = "cumulativeDepositTotal"
+	conservationCountersVariableName        = "conservationCounters"
+	releaseQueueEntryVariableName           = "releaseQueueEntry"
+	ReleaseQueueMetaVariableName            = "releaseQueueMeta"
+	releaseRateLimitVariableName            = "releaseRateLimit"
+	batchWithdrawalTotalVariableName        = "batchWithdrawalTotal"
+	chunkedInputRecordVariableName          = "chunkedInputRecord"
+	chunkedInputChunkVariableName           = "chunkedInputChunk"
+	chunkedInputStartQueueEntryVariableName = "chunkedInputStartQueueEntry"
+	chunkedInputStartQueueMetaVariableName  = "chunkedInputStartQueueMeta"
+	ExecutorSetMemberVariableName           = "executorSetMember"
+	peripheryConfigVariableName             = "peripheryConfig"
+	pendingFeeVariableName                  = "pendingFee"
+	feeEpochVariableName                    = "feeEpoch"
+	feeCountersVariableName                 = "feeCounters"
+	domainConfigVariableName                = "domainConfig"
+	AssetConfigVariableName                 = "assetConfig"
+	approvedDAModeSetVariableName           = "approvedDAModeSet"
+	domainCounterVariableName               = "domainCounter"
+	PauseStateVariableName                  = "pauseState"
+	escapeHatchRecordVariableName           = "escapeHatchRecord"
+	assetRegistryEntryVariableName          = "assetRegistryEntry"
+	messageStateVariableName                = "messageState"
+	validityKeyRegistryEntryVariableName    = "validityKeyRegistryEntry"
 )
 
 // DomainRecord.domainClass
@@ -447,40 +438,40 @@ var (
 	// Settlement contract storage key-prefix table. Storage is namespaced to
 	// SettlementContract, so prefixes only need uniqueness within this contract.
 	// The reused common accessors (GetLastUpdate, RewardDeposit) occupy 129/128.
-	_                            = byte(0)      // reserve 0x00
-	domainRecordPrefix           = []byte{0x01} // DomainRecord, key: domainId (u32 BE)
-	batchEntryPrefix             = []byte{0x02} // batch entry, key: domainId ‖ batchId (u64 BE)
-	inputSequenceCursorPrefix    = []byte{0x03} // per-domain input cursor, key: domainId
-	receivedInputCounterKey      = []byte{0x04} // global received-input counter, singleton
-	assignedIndexRecordPrefix    = []byte{0x05} // key: domainId ‖ globalInputIndex (u64 BE)
-	cumulativeDepositTotalPrefix = []byte{0x06} // key: domainId ‖ assetId (32B)
-	conservationCountersPrefix   = []byte{0x07} // key: domainId ‖ assetId (32B)
-	releaseQueueEntryPrefix      = []byte{0x08} // key: domainId ‖ registrationIndex (u64 BE)
-	releaseQueueMetaPrefix       = []byte{0x09} // key: domainId
-	deployRecordPrefix           = []byte{0x0A} // key: domainId ‖ deployer (20B) ‖ codeHash (32B)
-	processedOutboxPrefix        = []byte{0x0B} // key: outboxId (32B)
-	executorSetMemberPrefix      = []byte{0x0C} // ExecutorSetMember, key: hash(pillarName)
-	peripheryConfigKey           = []byte{0x0D} // PeripheryConfig, singleton
-	assetRegistryPrefix          = []byte{0x0E} // reserved, key: domainId ‖ assetId (32B)
-	messageStatePrefix           = []byte{0x0F} // reserved, key: outboxId (32B)
-	validityKeyRegistryPrefix    = []byte{0x11} // reserved, key: verifyingKeyId (32B)
-	globalPauseStateKey          = []byte{0x12} // PauseState, singleton
-	domainPauseStatePrefix       = []byte{0x13} // PauseState, key: domainId (u32 BE)
-	escapeHatchPrefix            = []byte{0x14} // EscapeHatchRecord, key: domainId (u32 BE)
-	domainConfigPrefix           = []byte{0x15} // DomainConfig, key: domainId (u32 BE)
-	assetConfigPrefix            = []byte{0x16} // AssetConfig, key: domainId ‖ assetId (32B)
-	approvedDAModeSetPrefix      = []byte{0x17} // ApprovedDAModeSet, key: domainId (u32 BE)
-	domainCounterKey             = []byte{0x18} // last assigned domainId, singleton
-	pendingFeePrefix             = []byte{0x19} // key: epoch (u64 BE) ‖ hash(pillarName)
-	feeEpochPrefix               = []byte{0x1A} // pending-epoch queue, key: epoch (u64 BE)
-	feeCountersKey               = []byte{0x1B} // FeeCounters, singleton
-	deployChunkPrefix            = []byte{0x1C} // key: domainId ‖ deployer (20B) ‖ codeHash (32B) ‖ startHeight (u64 BE) ‖ chunkIndex (u32 BE)
-	deployStartQueueEntryPrefix  = []byte{0x1D} // key: queueIndex (u64 BE)
-	deployStartQueueMetaKey      = []byte{0x1E} // DeployStartQueueMeta, singleton
-	domainInputCounterPrefix     = []byte{0x1F} // key: domainId (u32 BE)
-	domainInputOrdinalPrefix     = []byte{0x20} // key: domainId ‖ ordinal (u64 BE)
-	releaseRateLimitPrefix       = []byte{0x21} // key: domainId (u32 BE)
-	batchWithdrawalTotalPrefix   = []byte{0x22} // key: domainId ‖ batchId (u64 BE) ‖ assetId (32B)
+	_                                 = byte(0)      // reserve 0x00
+	domainRecordPrefix                = []byte{0x01} // DomainRecord, key: domainId (u32 BE)
+	batchEntryPrefix                  = []byte{0x02} // batch entry, key: domainId ‖ batchId (u64 BE)
+	inputSequenceCursorPrefix         = []byte{0x03} // per-domain input cursor, key: domainId
+	receivedInputCounterKey           = []byte{0x04} // global received-input counter, singleton
+	assignedIndexRecordPrefix         = []byte{0x05} // key: domainId ‖ globalInputIndex (u64 BE)
+	cumulativeDepositTotalPrefix      = []byte{0x06} // key: domainId ‖ assetId (32B)
+	conservationCountersPrefix        = []byte{0x07} // key: domainId ‖ assetId (32B)
+	releaseQueueEntryPrefix           = []byte{0x08} // key: domainId ‖ registrationIndex (u64 BE)
+	releaseQueueMetaPrefix            = []byte{0x09} // key: domainId
+	chunkedInputRecordPrefix          = []byte{0x0A} // key: domainId ‖ caller (20B) ‖ payloadHash (32B)
+	processedOutboxPrefix             = []byte{0x0B} // key: outboxId (32B)
+	executorSetMemberPrefix           = []byte{0x0C} // ExecutorSetMember, key: hash(pillarName)
+	peripheryConfigKey                = []byte{0x0D} // PeripheryConfig, singleton
+	assetRegistryPrefix               = []byte{0x0E} // reserved, key: domainId ‖ assetId (32B)
+	messageStatePrefix                = []byte{0x0F} // reserved, key: outboxId (32B)
+	validityKeyRegistryPrefix         = []byte{0x11} // reserved, key: verifyingKeyId (32B)
+	globalPauseStateKey               = []byte{0x12} // PauseState, singleton
+	domainPauseStatePrefix            = []byte{0x13} // PauseState, key: domainId (u32 BE)
+	escapeHatchPrefix                 = []byte{0x14} // EscapeHatchRecord, key: domainId (u32 BE)
+	domainConfigPrefix                = []byte{0x15} // DomainConfig, key: domainId (u32 BE)
+	assetConfigPrefix                 = []byte{0x16} // AssetConfig, key: domainId ‖ assetId (32B)
+	approvedDAModeSetPrefix           = []byte{0x17} // ApprovedDAModeSet, key: domainId (u32 BE)
+	domainCounterKey                  = []byte{0x18} // last assigned domainId, singleton
+	pendingFeePrefix                  = []byte{0x19} // key: epoch (u64 BE) ‖ hash(pillarName)
+	feeEpochPrefix                    = []byte{0x1A} // pending-epoch queue, key: epoch (u64 BE)
+	feeCountersKey                    = []byte{0x1B} // FeeCounters, singleton
+	chunkedInputChunkPrefix           = []byte{0x1C} // key: domainId ‖ caller (20B) ‖ payloadHash (32B) ‖ startHeight (u64 BE) ‖ chunkIndex (u32 BE)
+	chunkedInputStartQueueEntryPrefix = []byte{0x1D} // key: queueIndex (u64 BE)
+	chunkedInputStartQueueMetaKey     = []byte{0x1E} // ChunkedInputStartQueueMeta, singleton
+	domainInputCounterPrefix          = []byte{0x1F} // key: domainId (u32 BE)
+	domainInputOrdinalPrefix          = []byte{0x20} // key: domainId ‖ ordinal (u64 BE)
+	releaseRateLimitPrefix            = []byte{0x21} // key: domainId (u32 BE)
+	batchWithdrawalTotalPrefix        = []byte{0x22} // key: domainId ‖ batchId (u64 BE) ‖ assetId (32B)
 )
 
 func uint32ToBytesBE(v uint32) []byte {
@@ -1355,33 +1346,35 @@ func GetBatchWithdrawalTotal(context db.DB, domainId uint32, batchId uint64, ass
 }
 
 // ============================================================================
-// Deploy record (pending chunked deployment)
+// Chunked-input record
 // ============================================================================
 
-type DeployRecordKey struct {
-	DomainId uint32
-	Deployer types.Address
-	CodeHash types.Hash
+type ChunkedInputRecordKey struct {
+	DomainId    uint32
+	Caller      types.Address
+	PayloadHash types.Hash
 }
 
-func (k *DeployRecordKey) Key() []byte {
-	return common.JoinBytes(deployRecordPrefix, uint32ToBytesBE(k.DomainId), k.Deployer.Bytes(), k.CodeHash.Bytes())
+func (k *ChunkedInputRecordKey) Key() []byte {
+	return common.JoinBytes(chunkedInputRecordPrefix, uint32ToBytesBE(k.DomainId), k.Caller.Bytes(), k.PayloadHash.Bytes())
 }
 
-type DeployRecord struct {
-	DeployRecordKey
-	MetadataHash types.Hash
-	TotalSize    uint64
-	ChunkCount   uint32
-	StartHeight  uint64
+type ChunkedInputRecord struct {
+	ChunkedInputRecordKey
+	TargetContract types.Hash
+	PlasmaLimit    uint64
+	TotalSize      uint64
+	ChunkCount     uint32
+	StartHeight    uint64
 	// ReceivedCount is the number of chunk entries stored for this attempt.
 	ReceivedCount uint32
 }
 
-func (r *DeployRecord) Save(context db.DB) error {
+func (r *ChunkedInputRecord) Save(context db.DB) error {
 	data, err := ABISettlement.PackVariable(
-		deployRecordVariableName,
-		r.MetadataHash,
+		chunkedInputRecordVariableName,
+		r.TargetContract,
+		r.PlasmaLimit,
 		r.TotalSize,
 		r.ChunkCount,
 		r.StartHeight,
@@ -1392,64 +1385,83 @@ func (r *DeployRecord) Save(context db.DB) error {
 	}
 	return context.Put(r.Key(), data)
 }
-func (r *DeployRecord) Delete(context db.DB) error {
+func (r *ChunkedInputRecord) Delete(context db.DB) error {
 	return context.Delete(r.Key())
 }
-func isDeployRecordKey(key []byte) bool {
-	return len(key) > 0 && key[0] == deployRecordPrefix[0]
+
+// InputKindChunkedInputFinalize is the input_kind of a
+// ChunkedInputFinalize input.
+const InputKindChunkedInputFinalize uint8 = 8
+
+// InputEncoding returns the canonical input encoding of the
+// ChunkedInputFinalize input that consumes r: input_kind, the finalize
+// send's hash, then target_contract, plasma_limit (u64 BE),
+// payload_hash and total_size (u64 BE) copied from r.
+func (r *ChunkedInputRecord) InputEncoding(sourceAccountBlockHash types.Hash) []byte {
+	return common.JoinBytes(
+		[]byte{InputKindChunkedInputFinalize},
+		sourceAccountBlockHash.Bytes(),
+		r.TargetContract.Bytes(),
+		uint64ToBytesBE(r.PlasmaLimit),
+		r.PayloadHash.Bytes(),
+		uint64ToBytesBE(r.TotalSize),
+	)
 }
-func unmarshalDeployRecordKey(key []byte) (uint32, types.Address, types.Hash, error) {
-	if !isDeployRecordKey(key) {
-		return 0, types.Address{}, types.ZeroHash, errors.Errorf("invalid key! Not deploy record key")
+func isChunkedInputRecordKey(key []byte) bool {
+	return len(key) > 0 && key[0] == chunkedInputRecordPrefix[0]
+}
+func unmarshalChunkedInputRecordKey(key []byte) (uint32, types.Address, types.Hash, error) {
+	if !isChunkedInputRecordKey(key) {
+		return 0, types.Address{}, types.ZeroHash, errors.Errorf("invalid key! Not chunked-input record key")
 	}
 	domainId := bytesBEToUint32(key[1:5])
-	deployer, err := types.BytesToAddress(key[5 : 5+types.AddressSize])
+	caller, err := types.BytesToAddress(key[5 : 5+types.AddressSize])
 	if err != nil {
 		return 0, types.Address{}, types.ZeroHash, err
 	}
-	codeHash, err := types.BytesToHash(key[5+types.AddressSize : 5+types.AddressSize+types.HashSize])
+	payloadHash, err := types.BytesToHash(key[5+types.AddressSize : 5+types.AddressSize+types.HashSize])
 	if err != nil {
 		return 0, types.Address{}, types.ZeroHash, err
 	}
-	return domainId, deployer, codeHash, nil
+	return domainId, caller, payloadHash, nil
 }
-func parseDeployRecord(key, data []byte) (*DeployRecord, error) {
+func parseChunkedInputRecord(key, data []byte) (*ChunkedInputRecord, error) {
 	if len(data) == 0 {
 		return nil, constants.ErrDataNonExistent
 	}
-	record := new(DeployRecord)
-	if err := ABISettlement.UnpackVariable(record, deployRecordVariableName, data); err != nil {
+	record := new(ChunkedInputRecord)
+	if err := ABISettlement.UnpackVariable(record, chunkedInputRecordVariableName, data); err != nil {
 		return nil, err
 	}
-	domainId, deployer, codeHash, err := unmarshalDeployRecordKey(key)
+	domainId, caller, payloadHash, err := unmarshalChunkedInputRecordKey(key)
 	if err != nil {
 		return nil, err
 	}
 	record.DomainId = domainId
-	record.Deployer = deployer
-	record.CodeHash = codeHash
+	record.Caller = caller
+	record.PayloadHash = payloadHash
 	return record, nil
 }
-func GetDeployRecord(context db.DB, domainId uint32, deployer types.Address, codeHash types.Hash) (*DeployRecord, error) {
-	key := (&DeployRecordKey{DomainId: domainId, Deployer: deployer, CodeHash: codeHash}).Key()
+func GetChunkedInputRecord(context db.DB, domainId uint32, caller types.Address, payloadHash types.Hash) (*ChunkedInputRecord, error) {
+	key := (&ChunkedInputRecordKey{DomainId: domainId, Caller: caller, PayloadHash: payloadHash}).Key()
 	if data, err := context.Get(key); err != nil {
 		return nil, err
 	} else {
-		return parseDeployRecord(key, data)
+		return parseChunkedInputRecord(key, data)
 	}
 }
 
-// GetDeployRecordsByDeployer returns every deploy record of deployer in
-// domainId in ascending codeHash order.
-func GetDeployRecordsByDeployer(context db.DB, domainId uint32, deployer types.Address) ([]*DeployRecord, error) {
-	iterator := context.NewIterator(common.JoinBytes(deployRecordPrefix, uint32ToBytesBE(domainId), deployer.Bytes()))
+// GetChunkedInputRecordsByCaller returns every chunked-input record of caller in
+// domainId in ascending payloadHash order.
+func GetChunkedInputRecordsByCaller(context db.DB, domainId uint32, caller types.Address) ([]*ChunkedInputRecord, error) {
+	iterator := context.NewIterator(common.JoinBytes(chunkedInputRecordPrefix, uint32ToBytesBE(domainId), caller.Bytes()))
 	defer iterator.Release()
-	list := make([]*DeployRecord, 0)
+	list := make([]*ChunkedInputRecord, 0)
 	for iterator.Next() {
 		if len(iterator.Value()) == 0 {
 			continue
 		}
-		record, err := parseDeployRecord(iterator.Key(), iterator.Value())
+		record, err := parseChunkedInputRecord(iterator.Key(), iterator.Value())
 		if err != nil {
 			return nil, err
 		}
@@ -1462,35 +1474,35 @@ func GetDeployRecordsByDeployer(context db.DB, domainId uint32, deployer types.A
 }
 
 // ============================================================================
-// Deploy chunk entries (one per received chunk of an attempt)
+// Chunked-input chunk entries (one per received chunk of an attempt)
 // ============================================================================
 
-type DeployChunkKey struct {
-	DeployRecordKey
+type ChunkedInputChunkKey struct {
+	ChunkedInputRecordKey
 	StartHeight uint64
 	ChunkIndex  uint32
 }
 
-func (k *DeployChunkKey) Key() []byte {
-	return common.JoinBytes(deployChunkPrefix, uint32ToBytesBE(k.DomainId), k.Deployer.Bytes(), k.CodeHash.Bytes(), uint64ToBytesBE(k.StartHeight), uint32ToBytesBE(k.ChunkIndex))
+func (k *ChunkedInputChunkKey) Key() []byte {
+	return common.JoinBytes(chunkedInputChunkPrefix, uint32ToBytesBE(k.DomainId), k.Caller.Bytes(), k.PayloadHash.Bytes(), uint64ToBytesBE(k.StartHeight), uint32ToBytesBE(k.ChunkIndex))
 }
 
-type DeployChunk struct {
-	DeployChunkKey
+type ChunkedInputChunk struct {
+	ChunkedInputChunkKey
 	ChunkHash types.Hash
 }
 
-func (c *DeployChunk) Save(context db.DB) error {
-	data, err := ABISettlement.PackVariable(deployChunkVariableName, c.ChunkHash)
+func (c *ChunkedInputChunk) Save(context db.DB) error {
+	data, err := ABISettlement.PackVariable(chunkedInputChunkVariableName, c.ChunkHash)
 	if err != nil {
 		return err
 	}
 	return context.Put(c.Key(), data)
 }
 
-// GetDeployChunk returns constants.ErrDataNonExistent when the entry is
+// GetChunkedInputChunk returns constants.ErrDataNonExistent when the entry is
 // absent.
-func GetDeployChunk(context db.DB, key DeployChunkKey) (*DeployChunk, error) {
+func GetChunkedInputChunk(context db.DB, key ChunkedInputChunkKey) (*ChunkedInputChunk, error) {
 	data, err := context.Get(key.Key())
 	if err != nil {
 		return nil, err
@@ -1498,19 +1510,19 @@ func GetDeployChunk(context db.DB, key DeployChunkKey) (*DeployChunk, error) {
 	if len(data) == 0 {
 		return nil, constants.ErrDataNonExistent
 	}
-	chunk := new(DeployChunk)
-	if err := ABISettlement.UnpackVariable(chunk, deployChunkVariableName, data); err != nil {
+	chunk := new(ChunkedInputChunk)
+	if err := ABISettlement.UnpackVariable(chunk, chunkedInputChunkVariableName, data); err != nil {
 		return nil, err
 	}
-	chunk.DeployChunkKey = key
+	chunk.ChunkedInputChunkKey = key
 	return chunk, nil
 }
 
-// DeleteDeployChunks deletes every chunk entry of the attempt (record,
+// DeleteChunkedInputChunks deletes every chunk entry of the attempt (record,
 // startHeight). It collects the keys first and deletes after the iterator
 // is released.
-func DeleteDeployChunks(context db.DB, record DeployRecordKey, startHeight uint64) error {
-	prefix := common.JoinBytes(deployChunkPrefix, uint32ToBytesBE(record.DomainId), record.Deployer.Bytes(), record.CodeHash.Bytes(), uint64ToBytesBE(startHeight))
+func DeleteChunkedInputChunks(context db.DB, record ChunkedInputRecordKey, startHeight uint64) error {
+	prefix := common.JoinBytes(chunkedInputChunkPrefix, uint32ToBytesBE(record.DomainId), record.Caller.Bytes(), record.PayloadHash.Bytes(), uint64ToBytesBE(startHeight))
 	iterator := context.NewIterator(prefix)
 	keys := make([][]byte, 0)
 	for iterator.Next() {
@@ -1533,26 +1545,26 @@ func DeleteDeployChunks(context db.DB, record DeployRecordKey, startHeight uint6
 }
 
 // ============================================================================
-// Deploy start queue (global FIFO of started attempts): entries + head/tail meta
+// Chunked-input start queue (global FIFO of started attempts): entries + head/tail meta
 // ============================================================================
 
-type DeployStartQueueEntry struct {
+type ChunkedInputStartQueueEntry struct {
 	Index       uint64 // queue position, from the key, not in the ABI value
 	DomainId    uint32
-	Deployer    types.Address
-	CodeHash    types.Hash
+	Caller      types.Address
+	PayloadHash types.Hash
 	StartHeight uint64
 }
 
-func (e *DeployStartQueueEntry) key() []byte {
-	return common.JoinBytes(deployStartQueueEntryPrefix, uint64ToBytesBE(e.Index))
+func (e *ChunkedInputStartQueueEntry) key() []byte {
+	return common.JoinBytes(chunkedInputStartQueueEntryPrefix, uint64ToBytesBE(e.Index))
 }
-func (e *DeployStartQueueEntry) Save(context db.DB) error {
+func (e *ChunkedInputStartQueueEntry) Save(context db.DB) error {
 	data, err := ABISettlement.PackVariable(
-		deployStartQueueEntryVariableName,
+		chunkedInputStartQueueEntryVariableName,
 		e.DomainId,
-		e.Deployer,
-		e.CodeHash,
+		e.Caller,
+		e.PayloadHash,
 		e.StartHeight,
 	)
 	if err != nil {
@@ -1560,11 +1572,11 @@ func (e *DeployStartQueueEntry) Save(context db.DB) error {
 	}
 	return context.Put(e.key(), data)
 }
-func (e *DeployStartQueueEntry) Delete(context db.DB) error {
+func (e *ChunkedInputStartQueueEntry) Delete(context db.DB) error {
 	return context.Delete(e.key())
 }
-func getDeployStartQueueEntry(context db.DB, index uint64) (*DeployStartQueueEntry, error) {
-	key := common.JoinBytes(deployStartQueueEntryPrefix, uint64ToBytesBE(index))
+func getChunkedInputStartQueueEntry(context db.DB, index uint64) (*ChunkedInputStartQueueEntry, error) {
+	key := common.JoinBytes(chunkedInputStartQueueEntryPrefix, uint64ToBytesBE(index))
 	data, err := context.Get(key)
 	if err != nil {
 		return nil, err
@@ -1572,51 +1584,51 @@ func getDeployStartQueueEntry(context db.DB, index uint64) (*DeployStartQueueEnt
 	if len(data) == 0 {
 		return nil, constants.ErrDataNonExistent
 	}
-	entry := new(DeployStartQueueEntry)
-	if err := ABISettlement.UnpackVariable(entry, deployStartQueueEntryVariableName, data); err != nil {
+	entry := new(ChunkedInputStartQueueEntry)
+	if err := ABISettlement.UnpackVariable(entry, chunkedInputStartQueueEntryVariableName, data); err != nil {
 		return nil, err
 	}
 	entry.Index = index
 	return entry, nil
 }
 
-type DeployStartQueueMeta struct {
+type ChunkedInputStartQueueMeta struct {
 	Head uint64
 	Tail uint64
 }
 
-func (m *DeployStartQueueMeta) Save(context db.DB) error {
+func (m *ChunkedInputStartQueueMeta) Save(context db.DB) error {
 	data, err := ABISettlement.PackVariable(
-		deployStartQueueMetaVariableName,
+		chunkedInputStartQueueMetaVariableName,
 		m.Head,
 		m.Tail,
 	)
 	if err != nil {
 		return err
 	}
-	return context.Put(deployStartQueueMetaKey, data)
+	return context.Put(chunkedInputStartQueueMetaKey, data)
 }
 
-// GetDeployStartQueueMeta returns {0, 0} when no meta is stored.
-func GetDeployStartQueueMeta(context db.DB) (*DeployStartQueueMeta, error) {
-	data, err := context.Get(deployStartQueueMetaKey)
+// GetChunkedInputStartQueueMeta returns {0, 0} when no meta is stored.
+func GetChunkedInputStartQueueMeta(context db.DB) (*ChunkedInputStartQueueMeta, error) {
+	data, err := context.Get(chunkedInputStartQueueMetaKey)
 	if err != nil {
 		return nil, err
 	}
 	if len(data) == 0 {
-		return &DeployStartQueueMeta{}, nil
+		return &ChunkedInputStartQueueMeta{}, nil
 	}
-	meta := new(DeployStartQueueMeta)
-	if err := ABISettlement.UnpackVariable(meta, deployStartQueueMetaVariableName, data); err != nil {
+	meta := new(ChunkedInputStartQueueMeta)
+	if err := ABISettlement.UnpackVariable(meta, chunkedInputStartQueueMetaVariableName, data); err != nil {
 		return nil, err
 	}
 	return meta, nil
 }
 
-// EnqueueDeployStart appends entry to the tail of the start queue and
+// EnqueueChunkedInputStart appends entry to the tail of the start queue and
 // advances the tail cursor.
-func EnqueueDeployStart(context db.DB, entry *DeployStartQueueEntry) error {
-	meta, err := GetDeployStartQueueMeta(context)
+func EnqueueChunkedInputStart(context db.DB, entry *ChunkedInputStartQueueEntry) error {
+	meta, err := GetChunkedInputStartQueueMeta(context)
 	if err != nil {
 		return err
 	}
@@ -1628,33 +1640,33 @@ func EnqueueDeployStart(context db.DB, entry *DeployStartQueueEntry) error {
 	return meta.Save(context)
 }
 
-// PeekDeployStart returns the entry at the head of the start queue without
+// PeekChunkedInputStart returns the entry at the head of the start queue without
 // removing it. It reads the meta and then the head entry only, and never
 // iterates the entry prefix. Returns constants.ErrDataNonExistent when the
 // queue is empty.
-func PeekDeployStart(context db.DB) (*DeployStartQueueEntry, error) {
-	meta, err := GetDeployStartQueueMeta(context)
+func PeekChunkedInputStart(context db.DB) (*ChunkedInputStartQueueEntry, error) {
+	meta, err := GetChunkedInputStartQueueMeta(context)
 	if err != nil {
 		return nil, err
 	}
 	if meta.Head >= meta.Tail {
 		return nil, constants.ErrDataNonExistent
 	}
-	return getDeployStartQueueEntry(context, meta.Head)
+	return getChunkedInputStartQueueEntry(context, meta.Head)
 }
 
-// DequeueDeployStart removes and returns the entry at the head of the start
+// DequeueChunkedInputStart removes and returns the entry at the head of the start
 // queue, advancing the head cursor. Returns constants.ErrDataNonExistent
 // when the queue is empty.
-func DequeueDeployStart(context db.DB) (*DeployStartQueueEntry, error) {
-	entry, err := PeekDeployStart(context)
+func DequeueChunkedInputStart(context db.DB) (*ChunkedInputStartQueueEntry, error) {
+	entry, err := PeekChunkedInputStart(context)
 	if err != nil {
 		return nil, err
 	}
 	if err := entry.Delete(context); err != nil {
 		return nil, err
 	}
-	meta, err := GetDeployStartQueueMeta(context)
+	meta, err := GetChunkedInputStartQueueMeta(context)
 	if err != nil {
 		return nil, err
 	}
@@ -1738,14 +1750,14 @@ func GetExecutorSet(context db.DB) ([]*ExecutorSetMember, error) {
 }
 
 type PeripheryConfig struct {
-	ZnnPerByteOfBytecode *big.Int
-	ZnnPerByteOfState    *big.Int
+	ZnnPerByteOfPayload *big.Int
+	ZnnPerByteOfState   *big.Int
 }
 
 func (c *PeripheryConfig) Save(context db.DB) error {
 	data, err := ABISettlement.PackVariable(
 		peripheryConfigVariableName,
-		c.ZnnPerByteOfBytecode,
+		c.ZnnPerByteOfPayload,
 		c.ZnnPerByteOfState,
 	)
 	if err != nil {

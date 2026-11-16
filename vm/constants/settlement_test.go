@@ -112,7 +112,7 @@ func TestIsZnnPerByteInBounds(t *testing.T) {
 		floor   *big.Int
 		ceiling *big.Int
 	}{
-		{"bytecode", IsZnnPerByteOfBytecodeInBounds, ZnnPerByteOfBytecodeFloor, ZnnPerByteOfBytecodeCeiling},
+		{"payload", IsZnnPerByteOfPayloadInBounds, ZnnPerByteOfPayloadFloor, ZnnPerByteOfPayloadCeiling},
 		{"state", IsZnnPerByteOfStateInBounds, ZnnPerByteOfStateFloor, ZnnPerByteOfStateCeiling},
 	}
 	for _, c := range cases {

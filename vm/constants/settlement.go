@@ -11,16 +11,13 @@ const (
 	MaxCallPayload                 = 1024 * 8  // 8 KiB; WASM default of runtimeConfig.max_call_payload; Settlement enforces the domain's value
 	MaxExecutionResult             = 1024 * 32 // 32 KiB
 	MaxBatchInputs                 = 64
-	MaxDeployChunkData             = 1024 * 15  // 15 KiB
-	MaxCodeSize                    = 1024 * 256 // 256 KiB (pre-instrumentation)
-	MaxChunkCount                  = 18
-	DeploymentExpiryWindow         = 2880 // momentum heights
-	MaxContractMetadataSize        = 256
+	MaxChunkData                   = 1024 * 15 // 15 KiB
+	ChunkedInputExpiryWindow       = 2880      // momentum heights
 	MaxAssetsPerBatch              = 16
 	MaxWithdrawalsPerUpdate        = 16
 	ReleaseIntervalMomentums       = 1  // minimum momentums between a domain's accepted ReleaseWithdrawals calls
 	MaxMerkleProofDepth            = 32 // steps in one MerkleProof, for any batch root
-	MaxDeploySweepPerStart         = 2  // expired deploy starts swept per accepted start
+	MaxChunkSweepPerStart          = 2  // expired chunked-input starts swept per accepted start
 	MaxRecordSweepBatchesPerSubmit = 2  // finalized batches whose input records one accepted SubmitBatch deletes
 	FeeBurnShare                   = 30 // percent of each settled fee burned
 )
@@ -82,11 +79,11 @@ var (
 	// pre-mainnet; finalize before mainnet
 	MaxBatchMintCeiling = new(big.Int).Set(MaxBatchWithdrawalCeiling)
 
-	// Developer-fee price bounds, in ZNN base units per byte.
-	ZnnPerByteOfBytecodeFloor = big.NewInt(1)
+	// Layer-one fee price bounds, in ZNN base units per byte.
+	ZnnPerByteOfPayloadFloor = big.NewInt(1)
 	// pre-mainnet; finalize before mainnet
-	ZnnPerByteOfBytecodeCeiling = big.NewInt(Decimals)
-	ZnnPerByteOfStateFloor      = big.NewInt(1)
+	ZnnPerByteOfPayloadCeiling = big.NewInt(Decimals)
+	ZnnPerByteOfStateFloor     = big.NewInt(1)
 	// pre-mainnet; finalize before mainnet
 	ZnnPerByteOfStateCeiling = big.NewInt(Decimals)
 )
@@ -137,13 +134,13 @@ func IsRuntimeValueInBounds(v uint32) bool {
 	return v >= 1 && v <= MaxRuntimeValueCeiling
 }
 
-// IsZnnPerByteOfBytecodeInBounds reports whether a bytecode fee price is
+// IsZnnPerByteOfPayloadInBounds reports whether a payload fee price is
 // within the enforced hard bounds.
-func IsZnnPerByteOfBytecodeInBounds(v *big.Int) bool {
+func IsZnnPerByteOfPayloadInBounds(v *big.Int) bool {
 	if v == nil {
 		return false
 	}
-	return v.Cmp(ZnnPerByteOfBytecodeFloor) >= 0 && v.Cmp(ZnnPerByteOfBytecodeCeiling) <= 0
+	return v.Cmp(ZnnPerByteOfPayloadFloor) >= 0 && v.Cmp(ZnnPerByteOfPayloadCeiling) <= 0
 }
 
 // IsZnnPerByteOfStateInBounds reports whether a state fee price is within

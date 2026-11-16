@@ -26,7 +26,6 @@ func TestDumpSettlementSdkFixture(t *testing.T) {
 	hashA := types.NewHash([]byte("a"))
 	hashB := types.NewHash([]byte("b"))
 	addr := types.ParseAddressPanic("z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f")
-	other := types.ParseAddressPanic("z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp")
 	big1 := new(big.Int).Mul(big.NewInt(123456789), big.NewInt(1_000_000_000_000))
 	big2 := big.NewInt(42)
 	bytesA := []byte{0x01, 0x02, 0x03, 0xff}
@@ -56,12 +55,10 @@ func TestDumpSettlementSdkFixture(t *testing.T) {
 		{Method: "InitiateEscapeHatch", Args: []interface{}{uint32(3)}},
 		{Method: "Deposit", Args: []interface{}{uint32(3), hashA, uint64(500000)}},
 		{Method: "RelayMessage", Args: []interface{}{uint32(3), uint64(9), bytesA, bytesA}},
-		{Method: "DeployContractStart", Args: []interface{}{uint32(3), hashA, types.NewHash(bytesA), uint64(40000), uint32(3), bytesA}},
-		{Method: "DeployContractChunk", Args: []interface{}{uint32(3), hashA, uint32(2), types.NewHash(bytesA), bytesA}},
-		{Method: "DeployContractFinalize", Args: []interface{}{uint32(3), hashA}},
+		{Method: "ChunkedInputStart", Args: []interface{}{uint32(3), hashA, uint64(500000), hashB, uint64(40000), uint32(3)}},
+		{Method: "ChunkedInputChunk", Args: []interface{}{uint32(3), hashB, uint32(2), types.NewHash(bytesA), bytesA}},
+		{Method: "ChunkedInputFinalize", Args: []interface{}{uint32(3), hashB}},
 		{Method: "CallL2", Args: []interface{}{uint32(3), hashA, uint64(500000), bytesA}},
-		{Method: "UpgradeContract", Args: []interface{}{uint32(3), hashA, hashB}},
-		{Method: "TransferContractOwnership", Args: []interface{}{uint32(3), hashA, other}},
 		{Method: "BuyStorage", Args: []interface{}{uint32(3), hashA, uint64(1024)}},
 	}
 	for i := range calls {

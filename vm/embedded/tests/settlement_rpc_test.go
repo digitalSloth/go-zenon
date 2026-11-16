@@ -58,9 +58,9 @@ func TestSettlementRpc_EmptyBeforeActivation(t *testing.T) {
 	expectRpcJson(t, b, err, `null`)
 	bs, err := a.GetBatches(1, 0, 10)
 	expectRpcJson(t, bs, err, `{"count":0,"list":[]}`)
-	dr, err := a.GetDeployRecord(1, g.User1.Address, types.Hash{0x01})
+	dr, err := a.GetChunkedInputRecord(1, g.User1.Address, types.Hash{0x01})
 	expectRpcJson(t, dr, err, `null`)
-	drs, err := a.GetDeployRecordsByDeployer(1, g.User1.Address, 0, 10)
+	drs, err := a.GetChunkedInputRecordsByCaller(1, g.User1.Address, 0, 10)
 	expectRpcJson(t, drs, err, `{"count":0,"list":[]}`)
 	ps, err := a.GetPauseState()
 	expectRpcJson(t, ps, err, `{"global":{"submitPaused":false,"relayPaused":false},"domains":[]}`)
@@ -324,72 +324,73 @@ func TestSettlementRpc_Custody(t *testing.T) {
 	}
 }
 
-func TestSettlementRpc_DeployRecords(t *testing.T) {
-	z := newDeployExpiryZenon(t)
+func TestSettlementRpc_ChunkedInputRecords(t *testing.T) {
+	z := newChunkedExpiryZenon(t)
 	a := embedded.NewSettlementApi(z)
 	registerDomains(t, z, 2)
 	u1, u2 := g.User1.Address, g.User2.Address
 	hashA, hashB, hashC := types.Hash{0xA1}, types.Hash{0xA2}, types.Hash{0xA3}
 
-	start := func(user types.Address, domain uint32, codeHash types.Hash) {
-		settlementCall(t, z, deployStartStep(user, domain, codeHash, 100, deployChunkCount(100), nil), nil)
+	start := func(user types.Address, domain uint32, payloadHash types.Hash) {
+		settlementCall(t, z, chunkedStartStep(user, domain, types.Hash{0x07}, 5000, payloadHash, 100, chunkCountOf(100)), nil)
 	}
 	start(u1, 1, hashB)
 	start(u1, 1, hashA)
 	start(u1, 2, hashC)
 	start(u2, 1, hashA)
 
-	record := func(deployer types.Address, domain uint32, codeHash types.Hash, expired bool) string {
-		r, err := definition.GetDeployRecord(settlementStorage(t, z), domain, deployer, codeHash)
+	record := func(caller types.Address, domain uint32, payloadHash types.Hash, expired bool) string {
+		r, err := definition.GetChunkedInputRecord(settlementStorage(t, z), domain, caller, payloadHash)
 		common.FailIfErr(t, err)
 		return fmt.Sprintf(`{
 			"domainId": %d,
-			"deployer": %q,
-			"codeHash": %q,
-			"metadataHash": %q,
+			"caller": %q,
+			"payloadHash": %q,
+			"targetContract": %q,
+			"plasmaLimit": 5000,
 			"totalSize": 100,
 			"chunkCount": %d,
 			"startHeight": %d,
 			"receivedCount": 0,
 			"expiresAtHeight": %d,
 			"isExpired": %t
-		}`, domain, deployer.String(), codeHash.String(), r.MetadataHash.String(), deployChunkCount(100),
-			r.StartHeight, r.StartHeight+constants.DeploymentExpiryWindow, expired)
+		}`, domain, caller.String(), payloadHash.String(), r.TargetContract.String(), chunkCountOf(100),
+			r.StartHeight, r.StartHeight+constants.ChunkedInputExpiryWindow, expired)
 	}
 
-	list, err := a.GetDeployRecordsByDeployer(1, u1, 0, 10)
+	list, err := a.GetChunkedInputRecordsByCaller(1, u1, 0, 10)
 	expectRpcJson(t, list, err, fmt.Sprintf(`{"count":2,"list":[%s,%s]}`,
 		record(u1, 1, hashA, false), record(u1, 1, hashB, false)))
-	page, err := a.GetDeployRecordsByDeployer(1, u1, 1, 1)
+	page, err := a.GetChunkedInputRecordsByCaller(1, u1, 1, 1)
 	expectRpcJson(t, page, err, fmt.Sprintf(`{"count":2,"list":[%s]}`, record(u1, 1, hashB, false)))
-	if _, err := a.GetDeployRecordsByDeployer(1, u1, 0, api.RpcMaxPageSize+1); err != api.ErrPageSizeParamTooBig {
+	if _, err := a.GetChunkedInputRecordsByCaller(1, u1, 0, api.RpcMaxPageSize+1); err != api.ErrPageSizeParamTooBig {
 		t.Fatalf("expected ErrPageSizeParamTooBig, got %v", err)
 	}
-	none, err := a.GetDeployRecordsByDeployer(1, g.User3.Address, 0, 10)
+	none, err := a.GetChunkedInputRecordsByCaller(1, g.User3.Address, 0, 10)
 	expectRpcJson(t, none, err, `{"count":0,"list":[]}`)
 
-	advanceMomentums(t, z, constants.DeploymentExpiryWindow)
-	list, err = a.GetDeployRecordsByDeployer(1, u1, 0, 10)
+	advanceMomentums(t, z, constants.ChunkedInputExpiryWindow)
+	list, err = a.GetChunkedInputRecordsByCaller(1, u1, 0, 10)
 	expectRpcJson(t, list, err, fmt.Sprintf(`{"count":2,"list":[%s,%s]}`,
 		record(u1, 1, hashA, true), record(u1, 1, hashB, true)))
 
-	one, err := a.GetDeployRecord(1, u2, hashA)
+	one, err := a.GetChunkedInputRecord(1, u2, hashA)
 	expectRpcJson(t, one, err, record(u2, 1, hashA, true))
-	missing, err := a.GetDeployRecord(1, u2, types.Hash{0xEE})
+	missing, err := a.GetChunkedInputRecord(1, u2, types.Hash{0xEE})
 	expectRpcJson(t, missing, err, `null`)
 }
 
 func TestSettlementRpc_NetworkState(t *testing.T) {
-	z := newDeployZenon(t)
+	z := newChunkedZenon(t)
 	constants.MinAdministratorDelay = 10
 	a := embedded.NewSettlementApi(z)
 
 	registerExecutorFully(t, z, g.Pillar1Name, g.User1.Address)
-	completeDeploy(t, z, g.User1.Address, deployCodeHash)
-	settlementCall(t, z, deployFinalizeStep(g.User1.Address, deployDomain, deployCodeHash, types.ZnnTokenStandard, 300), nil)
+	completeChunked(t, z, g.User1.Address, chunkedPayloadHash)
+	settlementCall(t, z, chunkedFinalizeStep(g.User1.Address, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, 300), nil)
 
 	pc, err := a.GetPeripheryConfig()
-	expectRpcJson(t, pc, err, `{"znnPerByteOfBytecode":"3","znnPerByteOfState":"1"}`)
+	expectRpcJson(t, pc, err, `{"znnPerByteOfPayload":"3","znnPerByteOfState":"1"}`)
 
 	set, err := definition.GetExecutorSet(settlementStorage(t, z))
 	common.FailIfErr(t, err)
