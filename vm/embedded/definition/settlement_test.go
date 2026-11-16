@@ -1564,3 +1564,55 @@ func TestComputeStfSpecHash_FoldsFields(t *testing.T) {
 		t.Fatal("moving a byte between ProfileConfig and ChainBinding must change the hash")
 	}
 }
+
+func TestRuntimeConfig_EncodeWireLayout(t *testing.T) {
+	c := &RuntimeConfig{
+		MaxCallPayload:        0x01020304,
+		MaxInputGas:           0x0506070809101112,
+		MaxReturnData:         0x13141516,
+		MaxExecutionResult:    0x17181920,
+		MaxStateValueSize:     0x21222324,
+		MaxEventsPerExecution: 0x2526,
+		MaxEventDataSize:      0x27282930,
+		MaxTopicsPerEvent:     0x31,
+		MaxOutboxPerExecution: 0x3233,
+		MaxChunkedPayload:     0x34353637,
+		StorageFees:           StorageFeesRuntime,
+	}
+	want := []byte{
+		0x00, 0x01,
+		0x01, 0x02, 0x03, 0x04,
+		0x05, 0x06, 0x07, 0x08, 0x09, 0x10, 0x11, 0x12,
+		0x13, 0x14, 0x15, 0x16,
+		0x17, 0x18, 0x19, 0x20,
+		0x21, 0x22, 0x23, 0x24,
+		0x25, 0x26,
+		0x27, 0x28, 0x29, 0x30,
+		0x31,
+		0x32, 0x33,
+		0x34, 0x35, 0x36, 0x37,
+		0x01,
+	}
+	if got := c.Encode(); !bytes.Equal(got, want) {
+		t.Fatalf("got %x want %x", got, want)
+	}
+	out, err := DecodeRuntimeConfig(want)
+	if err != nil || *out != *c {
+		t.Fatalf("decode got %+v err %v want %+v", out, err, c)
+	}
+}
+
+func TestComputeStfSpecHash_FoldsEveryRuntimeConfigByte(t *testing.T) {
+	record := func(cfg []byte) *DomainRecord {
+		return &DomainRecord{RuntimeConfig: cfg, GenesisStateRoot: hashFromByte(3)}
+	}
+	good := testRuntimeConfig().Encode()
+	want := record(good).ComputeStfSpecHash()
+	for i := range good {
+		b := append([]byte{}, good...)
+		b[i] ^= 0x01
+		if record(b).ComputeStfSpecHash() == want {
+			t.Fatalf("runtimeConfig byte %d must change the hash", i)
+		}
+	}
+}

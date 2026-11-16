@@ -2965,3 +2965,36 @@ func TestSettlement_BuyStorage_RejectsRuntimeStorageFees(t *testing.T) {
 	expectCounter(t, z, 0)
 	expectFeesCollected(t, z, 0)
 }
+
+func TestSettlement_RegisterDomain_StoresDerivedHashPerRuntimeConfig(t *testing.T) {
+	z := newSettlementZenon(t)
+	a := phase1Domain(1)
+	b := phase1Domain(2)
+	b.RuntimeConfig = encodedRuntimeConfig(func(c *definition.RuntimeConfig) { c.MaxChunkedPayload++ })
+	settlementCall(t, z, registerDomainStep(g.User5.Address, a), nil)
+	settlementCall(t, z, registerDomainStep(g.User5.Address, b), nil)
+
+	ra, rb := domainRecordOf(t, z, 1), domainRecordOf(t, z, 2)
+	if ra.StfSpecHash == rb.StfSpecHash {
+		t.Fatalf("domains with different runtimeConfig share stfSpecHash %v", ra.StfSpecHash)
+	}
+	if ra.StfSpecHash != ra.ComputeStfSpecHash() || rb.StfSpecHash != rb.ComputeStfSpecHash() {
+		t.Fatalf("stored stfSpecHash is not the derived hash")
+	}
+}
+
+func TestSettlement_RegisterDomain_Phase1RuntimeConfigValues(t *testing.T) {
+	z := newSettlementZenon(t)
+	settlementCall(t, z, registerDomainStep(g.User5.Address, phase1Domain(1)), nil)
+	got, err := definition.DecodeRuntimeConfig(domainRecordOf(t, z, 1).RuntimeConfig)
+	common.FailIfErr(t, err)
+	want := definition.RuntimeConfig{
+		MaxCallPayload: 8192, MaxInputGas: 100_000_000, MaxReturnData: 4096,
+		MaxExecutionResult: 32768, MaxStateValueSize: 16384, MaxEventsPerExecution: 64,
+		MaxEventDataSize: 1024, MaxTopicsPerEvent: 4, MaxOutboxPerExecution: 32,
+		MaxChunkedPayload: 262144, StorageFees: definition.StorageFeesSettlementQuota,
+	}
+	if *got != want {
+		t.Fatalf("got %+v want %+v", *got, want)
+	}
+}
