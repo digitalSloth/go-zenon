@@ -1143,11 +1143,7 @@ func TestSettlement_Deposit_Custody(t *testing.T) {
 	if got := totalDepositedOf(t, z, 1, znnAsset); got.Cmp(big.NewInt(100)) != 0 {
 		t.Fatalf("expected TotalDeposited 100, got %v", got)
 	}
-	record, err := definition.GetAssignedIndexRecord(settlementStorage(t, z), 1, 0)
-	common.FailIfErr(t, err)
-	if record.Amount.Cmp(big.NewInt(100)) != 0 || record.AssetId != znnAsset {
-		t.Fatalf("unexpected record %+v", record)
-	}
+	first := expectInputRecord(t, z, 1, 0, types.ZeroHash, definition.InputKindDeposit, depositTail(target, 5000, znnAsset, 100), 0)
 	total, err := definition.GetCumulativeDepositTotal(settlementStorage(t, z), 1, znnAsset)
 	common.FailIfErr(t, err)
 	if total.CumulativeDeposited.Cmp(big.NewInt(100)) != 0 {
@@ -1164,13 +1160,9 @@ func TestSettlement_Deposit_Custody(t *testing.T) {
 	if got := inputCounterOf(t, z); got != 2 {
 		t.Fatalf("expected counter 2, got %d", got)
 	}
-	record, err = definition.GetAssignedIndexRecord(settlementStorage(t, z), 1, 1)
-	common.FailIfErr(t, err)
-	if record.Amount.Cmp(big.NewInt(5)) != 0 {
-		t.Fatalf("expected index 1 amount 5, got %v", record.Amount)
-	}
-	if _, err := definition.GetAssignedIndexRecord(settlementStorage(t, z), 1, 2); err != constants.ErrDataNonExistent {
-		t.Fatalf("expected no record at index 2, got %v", err)
+	expectInputRecord(t, z, 1, 1, first, definition.InputKindDeposit, depositTail(target, 5000, znnAsset, 5), 0)
+	if _, err := definition.GetDomainInputOrdinal(settlementStorage(t, z), 1, 2); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no record at ordinal 2, got %v", err)
 	}
 }
 
@@ -1196,7 +1188,7 @@ func TestSettlement_Deposit_Rejections(t *testing.T) {
 		if got := totalDepositedOf(t, z, 1, znnAsset); got.Sign() != 0 {
 			t.Fatalf("expected TotalDeposited 0, got %v", got)
 		}
-		if _, err := definition.GetAssignedIndexRecord(settlementStorage(t, z), 1, 0); err != constants.ErrDataNonExistent {
+		if _, err := definition.GetDomainInputOrdinal(settlementStorage(t, z), 1, 0); err != constants.ErrDataNonExistent {
 			t.Fatalf("expected no record, got %v", err)
 		}
 	}
@@ -1231,9 +1223,7 @@ func TestSettlement_Deposit_Rejections(t *testing.T) {
 	if got := inputCounterOf(t, z); got != 1 {
 		t.Fatalf("expected counter 1, got %d", got)
 	}
-	if _, err := definition.GetAssignedIndexRecord(settlementStorage(t, z), 1, 0); err != nil {
-		t.Fatalf("expected record at index 0, got %v", err)
-	}
+	expectInputRecord(t, z, 1, 0, types.ZeroHash, definition.InputKindDeposit, depositTail(target, 5000, znnAsset, 7), 0)
 }
 
 func TestSettlement_Deposit_SendValidation(t *testing.T) {
@@ -1601,7 +1591,7 @@ func TestSettlement_ChunkedInput_MultiChunkFlow(t *testing.T) {
 	expectNoChunkEntry(t, z, user, chunkedPayloadHash, record.StartHeight, 0)
 	expectNoChunkEntry(t, z, user, chunkedPayloadHash, record.StartHeight, 1)
 	expectCounter(t, z, 1)
-	expectAssignedInput(t, z, chunkedDomain, 0, types.ZeroHash, 0, fee)
+	expectInputRecord(t, z, chunkedDomain, 0, types.ZeroHash, definition.InputKindChunkedInputFinalize, chunkedFinalizeTail(types.Hash{0x07}, 5000, chunkedPayloadHash, total), fee)
 	expectFeesCollected(t, z, fee)
 	z.ExpectBalance(user, types.ZnnTokenStandard, startBalance-fee)
 	counters, err := definition.GetConservationCounters(settlementStorage(t, z), chunkedDomain, znnAsset)
@@ -1631,7 +1621,7 @@ func TestSettlement_ChunkedInput_SingleChunkFlow(t *testing.T) {
 	settlementCall(t, z, chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, 300), nil)
 	expectNoChunkedRecord(t, z, user, chunkedPayloadHash)
 	expectCounter(t, z, 1)
-	expectAssignedInput(t, z, chunkedDomain, 0, types.ZeroHash, 0, 300)
+	expectInputRecord(t, z, chunkedDomain, 0, types.ZeroHash, definition.InputKindChunkedInputFinalize, chunkedFinalizeTail(types.Hash{0x07}, 5000, chunkedPayloadHash, 100), 300)
 	expectFeesCollected(t, z, 300)
 }
 
@@ -2151,9 +2141,27 @@ func TestSettlement_SubmitBatch_AcceptanceAndChaining(t *testing.T) {
 	root := func(b byte) types.Hash { return hashFromByteForTest(b) }
 	pre1 := root(0x51)
 
+	znnAsset := assetIdFor(types.ZnnTokenStandard)
 	deposit(100)
 	deposit(5)
+	chain := expectInputRecord(t, z, 1, 0, types.ZeroHash, definition.InputKindDeposit, depositTail(target, 5000, znnAsset, 100), 0)
+	chain = expectInputRecord(t, z, 1, 1, chain, definition.InputKindDeposit, depositTail(target, 5000, znnAsset, 5), 0)
+	head, err := definition.GetInputChainHead(settlementStorage(t, z), 1)
+	common.FailIfErr(t, err)
+	if head.Value != chain {
+		t.Fatalf("head %s want %s", head.Value, chain)
+	}
 	settlementCall(t, z, submitBatchStep(g.User1.Address, batchCommitment(1, 0, 0, 1, types.ZeroHash, pre1, g.User1.Address, znnDepositSummary(105))), nil)
+	for ordinal := uint64(0); ordinal < 2; ordinal++ {
+		if _, err := definition.GetDomainInputOrdinal(settlementStorage(t, z), 1, ordinal); err != constants.ErrDataNonExistent {
+			t.Fatalf("ordinal %d: expected ErrDataNonExistent after acceptance, got %v", ordinal, err)
+		}
+	}
+	head, err = definition.GetInputChainHead(settlementStorage(t, z), 1)
+	common.FailIfErr(t, err)
+	if head.Value != chain {
+		t.Fatalf("head changed to %s want %s", head.Value, chain)
+	}
 
 	entry, err := definition.GetBatchEntry(settlementStorage(t, z), 1, 0)
 	common.FailIfErr(t, err)
@@ -2170,6 +2178,7 @@ func TestSettlement_SubmitBatch_AcceptanceAndChaining(t *testing.T) {
 	}
 
 	deposit(1)
+	expectInputRecord(t, z, 1, 2, head.Value, definition.InputKindDeposit, depositTail(target, 5000, znnAsset, 1), 0)
 	pre2 := root(0x52)
 	settlementCall(t, z, submitBatchStep(g.User1.Address, batchCommitment(1, 1, 2, 2, pre1, pre2, g.User1.Address, znnDepositSummary(1))), nil)
 
@@ -2496,29 +2505,73 @@ func pauseDomain(t *testing.T, z mock.MockZenon, domainId uint32) {
 	settlementCall(t, z, registerDomainStep(g.User5.Address, paused), nil)
 }
 
-// expectAssignedInput checks the asset, amount and fee of an assigned
-// index record. A nil stored amount or fee counts as zero.
-func expectAssignedInput(t *testing.T, z mock.MockZenon, domainId uint32, index uint64, asset types.Hash, amount, fee int64) {
+func ordinalOf(t *testing.T, z mock.MockZenon, domainId uint32, ordinal uint64) *definition.DomainInputOrdinal {
 	t.Helper()
-	record, err := definition.GetAssignedIndexRecord(settlementStorage(t, z), domainId, index)
+	o, err := definition.GetDomainInputOrdinal(settlementStorage(t, z), domainId, ordinal)
 	common.FailIfErr(t, err)
-	if record.AssetId != asset {
-		t.Fatalf("index %d: expected asset %s, got %s", index, asset, record.AssetId)
+	return o
+}
+
+// expectInputRecord checks that the record at (domainId, ordinal) holds
+// SHA3-256(prev ‖ InputRecord) for the send it names, rebuilt from L1
+// through the ledger API, and returns that chain value.
+func expectInputRecord(t *testing.T, z mock.MockZenon, domainId uint32, ordinal uint64, prev types.Hash, kind byte, tail []byte, fee int64) types.Hash {
+	t.Helper()
+	o := ordinalOf(t, z, domainId, ordinal)
+	send, err := api.NewLedgerApi(z).GetAccountBlockByHash(o.SourceAccountBlockHash)
+	common.FailIfErr(t, err)
+	if send.ConfirmationDetail == nil || send.PairedAccountBlock == nil {
+		t.Fatalf("ordinal %d: send %s has no confirmation detail or paired receive", ordinal, o.SourceAccountBlockHash)
 	}
-	gotAmount := big.NewInt(0)
-	if record.Amount != nil {
-		gotAmount = record.Amount
+	detail := send.ConfirmationDetail
+	if got := send.PairedAccountBlock.MomentumAcknowledged.Height; got != detail.MomentumHeight {
+		t.Fatalf("ordinal %d: receive acknowledges momentum %d, send confirmed at %d", ordinal, got, detail.MomentumHeight)
 	}
-	if gotAmount.Cmp(big.NewInt(amount)) != 0 {
-		t.Fatalf("index %d: expected amount %d, got %v", index, amount, record.Amount)
+	want := definition.NextInputChainValue(prev, &definition.InputRecord{
+		InputEncoding:  common.JoinBytes([]byte{kind}, o.SourceAccountBlockHash.Bytes(), tail),
+		MomentumHeight: detail.MomentumHeight,
+		MomentumTime:   uint64(detail.MomentumTimestamp),
+		MomentumHash:   detail.MomentumHash,
+		L1Sender:       send.Address,
+		UsedPlasma:     send.TotalPlasma,
+		Fee:            big.NewInt(fee),
+	})
+	if o.InputChainValueAfter != want {
+		t.Fatalf("ordinal %d: chain value %s want %s", ordinal, o.InputChainValueAfter, want)
 	}
-	gotFee := big.NewInt(0)
-	if record.Fee != nil {
-		gotFee = record.Fee
-	}
-	if gotFee.Cmp(big.NewInt(fee)) != 0 {
-		t.Fatalf("index %d: expected fee %d, got %v", index, fee, record.Fee)
-	}
+	return want
+}
+
+func u64be(v uint64) []byte { return binary.BigEndian.AppendUint64(nil, v) }
+
+func u256be(v int64) []byte {
+	var word [32]byte
+	big.NewInt(v).FillBytes(word[:])
+	return word[:]
+}
+
+// depositTail is the Deposit input encoding after its kind and source
+// hash.
+func depositTail(target types.Hash, plasmaLimit uint64, asset types.Hash, amount int64) []byte {
+	return common.JoinBytes(target.Bytes(), u64be(plasmaLimit), asset.Bytes(), u256be(amount))
+}
+
+// callL2Tail is the CallL2 input encoding after its kind and source
+// hash.
+func callL2Tail(target types.Hash, plasmaLimit uint64, asset types.Hash, amount int64, payload []byte) []byte {
+	return common.JoinBytes(depositTail(target, plasmaLimit, asset, amount), binary.BigEndian.AppendUint32(nil, uint32(len(payload))), payload)
+}
+
+// buyStorageTail is the BuyStorage input encoding after its kind and
+// source hash.
+func buyStorageTail(contractId types.Hash, size uint64) []byte {
+	return common.JoinBytes(contractId.Bytes(), u64be(size))
+}
+
+// chunkedFinalizeTail is the ChunkedInputFinalize input encoding after
+// its kind and source hash.
+func chunkedFinalizeTail(target types.Hash, plasmaLimit uint64, payloadHash types.Hash, totalSize uint64) []byte {
+	return common.JoinBytes(target.Bytes(), u64be(plasmaLimit), payloadHash.Bytes(), u64be(totalSize))
 }
 
 func TestSettlement_CallL2_WithAndWithoutValue(t *testing.T) {
@@ -2533,7 +2586,7 @@ func TestSettlement_CallL2_WithAndWithoutValue(t *testing.T) {
 
 	settlementCall(t, z, callL2Step(user, types.ZnnTokenStandard, 0, 1, target, 5000, []byte("call")), nil)
 	expectCounter(t, z, 1)
-	expectAssignedInput(t, z, 1, 0, types.ZeroHash, 0, 0)
+	valueLess := expectInputRecord(t, z, 1, 0, types.ZeroHash, definition.InputKindCallL2, callL2Tail(target, 5000, types.ZeroHash, 0, []byte("call")), 0)
 	if got := totalDepositedOf(t, z, 1, znnAsset); got.Sign() != 0 {
 		t.Fatalf("expected TotalDeposited 0, got %v", got)
 	}
@@ -2541,7 +2594,7 @@ func TestSettlement_CallL2_WithAndWithoutValue(t *testing.T) {
 
 	settlementCall(t, z, callL2Step(user, types.ZnnTokenStandard, 100, 1, target, 5000, []byte("call")), nil)
 	expectCounter(t, z, 2)
-	expectAssignedInput(t, z, 1, 1, znnAsset, 100, 0)
+	expectInputRecord(t, z, 1, 1, valueLess, definition.InputKindCallL2, callL2Tail(target, 5000, znnAsset, 100, []byte("call")), 0)
 	z.ExpectBalance(user, types.ZnnTokenStandard, start-100)
 	if got := totalDepositedOf(t, z, 1, znnAsset); got.Cmp(big.NewInt(100)) != 0 {
 		t.Fatalf("expected TotalDeposited 100, got %v", got)
@@ -2560,7 +2613,7 @@ func TestSettlement_CallL2_ValueLessSkipsAssetConfig(t *testing.T) {
 	// no asset is configured, and a QSR token standard carries no value
 	settlementCall(t, z, callL2Step(g.User1.Address, types.QsrTokenStandard, 0, 1, types.Hash{0x07}, 0, nil), nil)
 	expectCounter(t, z, 1)
-	expectAssignedInput(t, z, 1, 0, types.ZeroHash, 0, 0)
+	expectInputRecord(t, z, 1, 0, types.ZeroHash, definition.InputKindCallL2, callL2Tail(types.Hash{0x07}, 0, types.ZeroHash, 0, nil), 0)
 }
 
 func TestSettlement_CallL2_Rejections(t *testing.T) {
@@ -2583,7 +2636,7 @@ func TestSettlement_CallL2_Rejections(t *testing.T) {
 		if got := totalDepositedOf(t, z, 1, znnAsset); got.Sign() != 0 {
 			t.Fatalf("expected TotalDeposited 0, got %v", got)
 		}
-		if _, err := definition.GetAssignedIndexRecord(settlementStorage(t, z), 1, 0); err != constants.ErrDataNonExistent {
+		if _, err := definition.GetDomainInputOrdinal(settlementStorage(t, z), 1, 0); err != constants.ErrDataNonExistent {
 			t.Fatalf("expected no record, got %v", err)
 		}
 	}
@@ -2645,7 +2698,7 @@ func TestSettlement_BuyStorage(t *testing.T) {
 
 	settlementCall(t, z, buyStorageStep(user, chunkedDomain, contractId, 50, types.ZnnTokenStandard, 50), nil)
 	expectCounter(t, z, 1)
-	expectAssignedInput(t, z, chunkedDomain, 0, types.ZeroHash, 0, 50)
+	expectInputRecord(t, z, chunkedDomain, 0, types.ZeroHash, definition.InputKindBuyStorage, buyStorageTail(contractId, 50), 50)
 	expectFeesCollected(t, z, 50)
 	z.ExpectBalance(user, types.ZnnTokenStandard, start-50)
 	if got := totalDepositedOf(t, z, chunkedDomain, znnAsset); got.Sign() != 0 {
@@ -2732,14 +2785,31 @@ func TestSettlement_OrdinalEntryNamesSend(t *testing.T) {
 		seen[h] = true
 	}
 	for k, want := range hashes {
-		o, err := definition.GetDomainInputOrdinal(settlementStorage(t, z), chunkedDomain, uint64(k))
-		common.FailIfErr(t, err)
+		o := ordinalOf(t, z, chunkedDomain, uint64(k))
 		if o.GlobalInputIndex != uint64(k) {
 			t.Fatalf("ordinal %d: global index %d want %d", k, o.GlobalInputIndex, k)
 		}
 		if o.SourceAccountBlockHash != want {
 			t.Fatalf("ordinal %d: send hash %s want %s", k, o.SourceAccountBlockHash, want)
 		}
+	}
+
+	znnAsset := assetIdFor(types.ZnnTokenStandard)
+	chain := expectInputRecord(t, z, chunkedDomain, 0, types.ZeroHash, definition.InputKindDeposit, depositTail(target, 5000, znnAsset, 100), 0)
+	chain = expectInputRecord(t, z, chunkedDomain, 1, chain, definition.InputKindCallL2, callL2Tail(target, 5000, znnAsset, 50, []byte("call")), 0)
+	chain = expectInputRecord(t, z, chunkedDomain, 2, chain, definition.InputKindCallL2, callL2Tail(target, 0, types.ZeroHash, 0, nil), 0)
+	chain = expectInputRecord(t, z, chunkedDomain, 3, chain, definition.InputKindChunkedInputFinalize, chunkedFinalizeTail(target, 5000, payloadA, 100), 300)
+	chain = expectInputRecord(t, z, chunkedDomain, 4, chain, definition.InputKindBuyStorage, buyStorageTail(types.Hash{0x77}, 50), 50)
+
+	head, err := definition.GetInputChainHead(settlementStorage(t, z), chunkedDomain)
+	common.FailIfErr(t, err)
+	if head.Value != chain {
+		t.Fatalf("head %s want %s", head.Value, chain)
+	}
+	info, err := embedded.NewSettlementApi(z).GetDomainInfo(chunkedDomain)
+	common.FailIfErr(t, err)
+	if info.InputChainHead != chain {
+		t.Fatalf("domain info head %s want %s", info.InputChainHead, chain)
 	}
 
 	settlementCall(t, z, callL2Step(user, types.ZnnTokenStandard, 0, 9, target, 0, nil), constants.ErrForbiddenParam)

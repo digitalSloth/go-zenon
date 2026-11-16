@@ -7,19 +7,18 @@ import (
 
 // Fixed Settlement protocol constants (sizes in bytes unless noted).
 const (
-	MaxOnChainCommitmentSize       = 1024 * 15 // 15 KiB
-	MaxCallPayload                 = 1024 * 8  // 8 KiB; WASM default of runtimeConfig.max_call_payload; Settlement enforces the domain's value
-	MaxExecutionResult             = 1024 * 32 // 32 KiB
-	MaxBatchInputs                 = 64
-	MaxChunkData                   = 1024 * 15 // 15 KiB
-	ChunkedInputExpiryWindow       = 2880      // momentum heights
-	MaxAssetsPerBatch              = 16
-	MaxWithdrawalsPerUpdate        = 16
-	ReleaseIntervalMomentums       = 1  // minimum momentums between a domain's accepted ReleaseWithdrawals calls
-	MaxMerkleProofDepth            = 32 // steps in one MerkleProof, for any batch root
-	MaxChunkSweepPerStart          = 2  // expired chunked-input starts swept per accepted start
-	MaxRecordSweepBatchesPerSubmit = 2  // finalized batches whose input records one accepted SubmitBatch deletes
-	FeeBurnShare                   = 30 // percent of each settled fee burned
+	MaxOnChainCommitmentSize = 1024 * 15 // 15 KiB
+	MaxCallPayload           = 1024 * 8  // 8 KiB; WASM default of runtimeConfig.max_call_payload; Settlement enforces the domain's value
+	MaxExecutionResult       = 1024 * 32 // 32 KiB
+	MaxBatchInputs           = 64
+	MaxChunkData             = 1024 * 15 // 15 KiB
+	ChunkedInputExpiryWindow = 2880      // momentum heights
+	MaxAssetsPerBatch        = 16
+	MaxWithdrawalsPerUpdate  = 16
+	ReleaseIntervalMomentums = 1  // minimum momentums between a domain's accepted ReleaseWithdrawals calls
+	MaxMerkleProofDepth      = 32 // steps in one MerkleProof, for any batch root
+	MaxChunkSweepPerStart    = 2  // expired chunked-input starts swept per accepted start
+	FeeBurnShare             = 30 // percent of each settled fee burned
 )
 
 // Phase-1 batch commitment version fields, in wire order.

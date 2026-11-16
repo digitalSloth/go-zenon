@@ -88,7 +88,7 @@ func TestFeeEpochOf(t *testing.T) {
 	}
 }
 
-func TestAccrueBatchFees_SumsPassedRecordsOnly(t *testing.T) {
+func TestAccrueBatchFees_AddsFeeAndQueuesEpoch(t *testing.T) {
 	storage := feeTestStorage()
 	entry := &definition.BatchEntry{
 		FirstInputSeq:     0,
@@ -97,12 +97,7 @@ func TestAccrueBatchFees_SumsPassedRecordsOnly(t *testing.T) {
 		SubmittedAtHeight: 3*feeEpochLen + 5,
 		FinalizeAtHeight:  3*feeEpochLen + 50,
 	}
-	inputs := []*definition.AssignedIndexRecord{
-		{Fee: big.NewInt(40)},
-		{Fee: big.NewInt(2)},
-		{Fee: nil},
-	}
-	common.FailIfErr(t, accrueBatchFees(storage, entry, inputs))
+	common.FailIfErr(t, accrueBatchFees(storage, entry, big.NewInt(42)))
 
 	pending, err := definition.GetPendingFee(storage, 3, "pillar-a")
 	common.FailIfErr(t, err)
@@ -122,9 +117,9 @@ func TestAccrueBatchFees_AccumulatesAndKeepsHighestFinality(t *testing.T) {
 	second := &definition.BatchEntry{ExecutorPillar: "pillar-a", SubmittedAtHeight: base + 2, FinalizeAtHeight: base + 60}
 	other := &definition.BatchEntry{ExecutorPillar: "pillar-b", SubmittedAtHeight: base + 3, FinalizeAtHeight: base + 70}
 
-	common.FailIfErr(t, accrueBatchFees(storage, first, []*definition.AssignedIndexRecord{{Fee: big.NewInt(10)}}))
-	common.FailIfErr(t, accrueBatchFees(storage, second, []*definition.AssignedIndexRecord{{Fee: big.NewInt(5)}}))
-	common.FailIfErr(t, accrueBatchFees(storage, other, []*definition.AssignedIndexRecord{{Fee: big.NewInt(7)}}))
+	common.FailIfErr(t, accrueBatchFees(storage, first, big.NewInt(10)))
+	common.FailIfErr(t, accrueBatchFees(storage, second, big.NewInt(5)))
+	common.FailIfErr(t, accrueBatchFees(storage, other, big.NewInt(7)))
 
 	a, err := definition.GetPendingFee(storage, 2, "pillar-a")
 	common.FailIfErr(t, err)
@@ -149,7 +144,7 @@ func TestAccrueBatchFees_AccumulatesAndKeepsHighestFinality(t *testing.T) {
 func TestAccrueBatchFees_ZeroFeeBatchQueuesEpoch(t *testing.T) {
 	storage := feeTestStorage()
 	entry := &definition.BatchEntry{ExecutorPillar: "pillar-a", SubmittedAtHeight: 4*feeEpochLen + 1, FinalizeAtHeight: 4*feeEpochLen + 9}
-	common.FailIfErr(t, accrueBatchFees(storage, entry, nil))
+	common.FailIfErr(t, accrueBatchFees(storage, entry, new(big.Int)))
 
 	queued, err := definition.GetFeeEpoch(storage, 4)
 	common.FailIfErr(t, err)
@@ -529,29 +524,41 @@ func TestBurnBlocks(t *testing.T) {
 func znnAssetId() types.Hash { return definition.AssetIdFromZTS(types.ZnnTokenStandard) }
 func qsrAssetId() types.Hash { return definition.AssetIdFromZTS(types.QsrTokenStandard) }
 
+// testMomentum returns a momentum at height with a derived timestamp
+// and hash.
+func testMomentum(height uint64) *nom.Momentum {
+	return &nom.Momentum{Height: height, TimestampUnix: 1700000000 + height, Hash: testHash(byte(height))}
+}
+
+// testSend returns a send block with a derived hash, address and
+// plasma.
+func testSend(b byte) *nom.AccountBlock {
+	return &nom.AccountBlock{Hash: testHash(b), Address: feeTestAddress(b), TotalPlasma: 21000 + uint64(b)}
+}
+
 func TestAdmitInput_AssignsConsecutiveIndices(t *testing.T) {
 	storage := feeTestStorage()
 	znn, qsr := znnAssetId(), qsrAssetId()
 
-	common.FailIfErr(t, admitInput(storage, 1, types.ZeroHash, znn, big.NewInt(5), nil))
-	common.FailIfErr(t, admitInput(storage, 1, types.ZeroHash, types.ZeroHash, nil, big.NewInt(2)))
-	common.FailIfErr(t, admitInput(storage, 2, types.ZeroHash, qsr, big.NewInt(7), nil))
-	common.FailIfErr(t, admitInput(storage, 1, types.ZeroHash, znn, big.NewInt(3), nil))
+	common.FailIfErr(t, admitInput(storage, testMomentum(7), 1, testSend(1), nil, znn, big.NewInt(5), nil))
+	common.FailIfErr(t, admitInput(storage, testMomentum(7), 1, testSend(2), nil, types.ZeroHash, nil, big.NewInt(2)))
+	common.FailIfErr(t, admitInput(storage, testMomentum(7), 2, testSend(3), nil, qsr, big.NewInt(7), nil))
+	common.FailIfErr(t, admitInput(storage, testMomentum(7), 1, testSend(4), nil, znn, big.NewInt(3), nil))
 
 	want := []struct {
-		domain uint32
-		index  uint64
-		amount int64
-	}{{1, 0, 5}, {1, 1, 0}, {2, 2, 7}, {1, 3, 3}}
+		domain  uint32
+		ordinal uint64
+		index   uint64
+	}{{1, 0, 0}, {1, 1, 1}, {2, 0, 2}, {1, 2, 3}}
 	for _, w := range want {
-		record, err := definition.GetAssignedIndexRecord(storage, w.domain, w.index)
+		o, err := definition.GetDomainInputOrdinal(storage, w.domain, w.ordinal)
 		common.FailIfErr(t, err)
-		if record.Amount.Cmp(big.NewInt(w.amount)) != 0 {
-			t.Fatalf("index %d: expected amount %d, got %v", w.index, w.amount, record.Amount)
+		if o.GlobalInputIndex != w.index {
+			t.Fatalf("domain %d ordinal %d: expected global index %d, got %d", w.domain, w.ordinal, w.index, o.GlobalInputIndex)
 		}
 	}
-	if _, err := definition.GetAssignedIndexRecord(storage, 2, 0); err != constants.ErrDataNonExistent {
-		t.Fatalf("expected no record for domain 2 index 0, got %v", err)
+	if _, err := definition.GetDomainInputOrdinal(storage, 2, 1); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no ordinal 1 for domain 2, got %v", err)
 	}
 
 	counter, err := definition.GetReceivedInputCounter(storage)
@@ -572,15 +579,63 @@ func TestAdmitInput_AssignsConsecutiveIndices(t *testing.T) {
 	}
 }
 
+func TestAdmitInput_FoldsInputChain(t *testing.T) {
+	storage := feeTestStorage()
+
+	common.FailIfErr(t, admitInput(storage, testMomentum(7), 1, testSend(1), []byte{0xA1}, types.ZeroHash, nil, nil))
+	common.FailIfErr(t, admitInput(storage, testMomentum(7), 2, testSend(2), []byte{0xA2}, types.ZeroHash, nil, big.NewInt(50)))
+	common.FailIfErr(t, admitInput(storage, testMomentum(8), 1, testSend(3), []byte{0xA3}, types.ZeroHash, nil, big.NewInt(300)))
+
+	d1a := definition.NextInputChainValue(types.ZeroHash, &definition.InputRecord{
+		InputEncoding: []byte{0xA1}, MomentumHeight: 7, MomentumTime: 1700000007, MomentumHash: testHash(7),
+		L1Sender: feeTestAddress(1), UsedPlasma: 21001,
+	})
+	d2a := definition.NextInputChainValue(types.ZeroHash, &definition.InputRecord{
+		InputEncoding: []byte{0xA2}, MomentumHeight: 7, MomentumTime: 1700000007, MomentumHash: testHash(7),
+		L1Sender: feeTestAddress(2), UsedPlasma: 21002, Fee: big.NewInt(50),
+	})
+	d1b := definition.NextInputChainValue(d1a, &definition.InputRecord{
+		InputEncoding: []byte{0xA3}, MomentumHeight: 8, MomentumTime: 1700000008, MomentumHash: testHash(8),
+		L1Sender: feeTestAddress(3), UsedPlasma: 21003, Fee: big.NewInt(300),
+	})
+
+	for _, w := range []struct {
+		domain  uint32
+		ordinal uint64
+		want    types.Hash
+	}{{1, 0, d1a}, {1, 1, d1b}, {2, 0, d2a}} {
+		o, err := definition.GetDomainInputOrdinal(storage, w.domain, w.ordinal)
+		common.FailIfErr(t, err)
+		if o.InputChainValueAfter != w.want {
+			t.Fatalf("domain %d ordinal %d: chain value %s want %s", w.domain, w.ordinal, o.InputChainValueAfter, w.want)
+		}
+	}
+	for _, w := range []struct {
+		domain uint32
+		want   types.Hash
+	}{{1, d1b}, {2, d2a}} {
+		head, err := definition.GetInputChainHead(storage, w.domain)
+		common.FailIfErr(t, err)
+		if head.Value != w.want {
+			t.Fatalf("domain %d: head %s want %s", w.domain, head.Value, w.want)
+		}
+	}
+}
+
 func TestAdmitInput_RejectsExhaustedCounter(t *testing.T) {
 	storage := feeTestStorage()
 	common.FailIfErr(t, (&definition.ReceivedInputCounter{Count: math.MaxUint64}).Save(storage))
 
-	if err := admitInput(storage, 1, types.ZeroHash, znnAssetId(), big.NewInt(5), nil); err != constants.ErrSettlementInputIndexExhausted {
+	if err := admitInput(storage, testMomentum(7), 1, testSend(1), nil, znnAssetId(), big.NewInt(5), nil); err != constants.ErrSettlementInputIndexExhausted {
 		t.Fatalf("expected ErrSettlementInputIndexExhausted, got %v", err)
 	}
-	if _, err := definition.GetAssignedIndexRecord(storage, 1, math.MaxUint64); err != constants.ErrDataNonExistent {
-		t.Fatalf("expected no record, got %v", err)
+	if _, err := definition.GetDomainInputOrdinal(storage, 1, 0); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no ordinal, got %v", err)
+	}
+	head, err := definition.GetInputChainHead(storage, 1)
+	common.FailIfErr(t, err)
+	if head.Value != types.ZeroHash {
+		t.Fatalf("expected a zero head, got %s", head.Value)
 	}
 	total, err := definition.GetCumulativeDepositTotal(storage, 1, znnAssetId())
 	common.FailIfErr(t, err)
@@ -647,37 +702,35 @@ func flowSummary(entries ...[]byte) []byte {
 	return out
 }
 
-func depositRecords(t *testing.T, amounts map[types.Hash][]int64) []*definition.AssignedIndexRecord {
-	t.Helper()
-	var records []*definition.AssignedIndexRecord
-	for asset, list := range amounts {
-		for _, a := range list {
-			records = append(records, &definition.AssignedIndexRecord{AssetId: asset, Amount: big.NewInt(a)})
-		}
-	}
-	return records
-}
-
-func TestVerifyAssetFlowDeposits_AcceptsConformanceSummary(t *testing.T) {
+func TestDecodeAssetFlowSummary_ConformanceSummary(t *testing.T) {
 	summary, err := hex.DecodeString(conformanceAssetFlowHex)
 	common.FailIfErr(t, err)
 	if len(summary) != 196 {
 		t.Fatalf("expected 196 bytes, got %d", len(summary))
 	}
-	records := depositRecords(t, map[types.Hash][]int64{conformanceAsset: {4, 6}, types.ZeroHash: {0}})
-	common.FailIfErr(t, verifyAssetFlowDeposits(summary, records))
+	entries, err := decodeAssetFlowSummary(summary)
+	common.FailIfErr(t, err)
+	if len(entries) != 2 {
+		t.Fatalf("expected 2 entries, got %d", len(entries))
+	}
+	if entries[0].AssetId != conformanceAsset || entries[0].DepositCredit.Cmp(big.NewInt(10)) != 0 || entries[0].WithdrawalDebit.Cmp(big.NewInt(1)) != 0 {
+		t.Fatalf("unexpected first entry %+v", entries[0])
+	}
+	if entries[1].AssetId != znnAssetId() || entries[1].DepositCredit.Sign() != 0 || entries[1].WithdrawalDebit.Cmp(big.NewInt(2)) != 0 {
+		t.Fatalf("unexpected second entry %+v", entries[1])
+	}
 }
 
-func TestVerifyAssetFlowDeposits_EmptySummary(t *testing.T) {
-	common.FailIfErr(t, verifyAssetFlowDeposits([]byte{0, 0, 0, 0}, []*definition.AssignedIndexRecord{
-		{AssetId: types.ZeroHash, Amount: big.NewInt(0)},
-	}))
+func TestDecodeAssetFlowSummary_EmptySummary(t *testing.T) {
+	entries, err := decodeAssetFlowSummary([]byte{0, 0, 0, 0})
+	common.FailIfErr(t, err)
+	if len(entries) != 0 {
+		t.Fatalf("expected no entries, got %d", len(entries))
+	}
 }
 
-func TestVerifyAssetFlowDeposits_Rejects(t *testing.T) {
+func TestDecodeAssetFlowSummary_Rejects(t *testing.T) {
 	znn, qsr := znnAssetId(), qsrAssetId()
-	tenQsr := depositRecords(t, map[types.Hash][]int64{qsr: {10}})
-	znnAndQsr := depositRecords(t, map[types.Hash][]int64{qsr: {10}, znn: {2}})
 
 	many := []byte{0, 0, 0, 17}
 	for i := 0; i < 17; i++ {
@@ -693,24 +746,42 @@ func TestVerifyAssetFlowDeposits_Rejects(t *testing.T) {
 	cases := []struct {
 		name    string
 		summary []byte
-		records []*definition.AssignedIndexRecord
 	}{
-		{"credit below deposits", flowSummary(flowEntry(qsr, 9, 0)), tenQsr},
-		{"deposit absent from summary", flowSummary(flowEntry(qsr, 10, 0)), znnAndQsr},
-		{"credit without deposit", flowSummary(flowEntry(qsr, 10, 0), flowEntry(znn, 1, 0)), tenQsr},
-		{"entries out of order", flowSummary(flowEntry(znn, 2, 0), flowEntry(qsr, 10, 0)), znnAndQsr},
-		{"duplicate asset", flowSummary(flowEntry(qsr, 10, 0), flowEntry(qsr, 10, 0)), tenQsr},
-		{"too many entries", many, nil},
-		{"entry with both amounts zero", flowSummary(flowEntry(qsr, 0, 0)), nil},
-		{"non-canonical asset id", flowSummary(flowEntry(nonCanonical, 1, 0)), nil},
-		{"trailing byte", append(append([]byte{}, valid...), 0), tenQsr},
-		{"truncated entry", valid[:len(valid)-1], tenQsr},
-		{"shorter than the count", []byte{0, 0}, nil},
+		{"entries out of order", flowSummary(flowEntry(znn, 2, 0), flowEntry(qsr, 10, 0))},
+		{"duplicate asset", flowSummary(flowEntry(qsr, 10, 0), flowEntry(qsr, 10, 0))},
+		{"too many entries", many},
+		{"entry with both amounts zero", flowSummary(flowEntry(qsr, 0, 0))},
+		{"non-canonical asset id", flowSummary(flowEntry(nonCanonical, 1, 0))},
+		{"trailing byte", append(append([]byte{}, valid...), 0)},
+		{"truncated entry", valid[:len(valid)-1]},
+		{"shorter than the count", []byte{0, 0}},
 	}
 	for _, c := range cases {
-		if err := verifyAssetFlowDeposits(c.summary, c.records); err != constants.ErrSettlementInvalidAssetFlow {
+		if _, err := decodeAssetFlowSummary(c.summary); err != constants.ErrSettlementInvalidAssetFlow {
 			t.Fatalf("%s: expected ErrSettlementInvalidAssetFlow, got %v", c.name, err)
 		}
+	}
+}
+
+func TestInputEncodings_MatchConformanceElements(t *testing.T) {
+	elements := conformanceElements(t)
+
+	call := callL2InputEncoding(testHash(0x10), &SettlementCallL2Param{TargetContract: testHash(0x11), PlasmaLimit: 100, Payload: []byte("call")}, znnAssetId(), big.NewInt(1))
+	if !bytes.Equal(call, elements[0]) {
+		t.Fatalf("CallL2 encoding:\n got %x\nwant %x", call, elements[0])
+	}
+	deposit := depositInputEncoding(testHash(0x12), &SettlementDepositParam{TargetContract: testHash(0x13), PlasmaLimit: 200}, qsrAssetId(), big.NewInt(2))
+	if !bytes.Equal(deposit, elements[1]) {
+		t.Fatalf("Deposit encoding:\n got %x\nwant %x", deposit, elements[1])
+	}
+	buy := buyStorageInputEncoding(testHash(0x22), &SettlementBuyStorageParam{ContractId: testHash(0x23), Bytes: 4096})
+	if !bytes.Equal(buy, elements[7]) {
+		t.Fatalf("BuyStorage encoding:\n got %x\nwant %x", buy, elements[7])
+	}
+
+	valueLess := callL2InputEncoding(testHash(0x10), &SettlementCallL2Param{TargetContract: testHash(0x11), PlasmaLimit: 100}, types.ZeroHash, nil)
+	if len(valueLess) != 141 || !bytes.Equal(valueLess[73:141], make([]byte, 68)) {
+		t.Fatalf("value-less CallL2 encoding: length %d, bytes [73:141] %x", len(valueLess), valueLess[73:])
 	}
 }
 
@@ -1218,6 +1289,7 @@ type batchSpec struct {
 	daMode        uint8
 	executor      types.Address
 	summary       []byte
+	outbox        types.Hash
 	wireHeight    uint64
 	proofDataSize uint32
 }
@@ -1234,7 +1306,11 @@ func encodeCommitment(s batchSpec) []byte {
 	out = append(out, s.pre[:]...)
 	out = append(out, s.post[:]...)
 	for i := 0; i < 5; i++ {
-		out = append(out, testHash(byte(0x30+i)).Bytes()...)
+		h := testHash(byte(0x30 + i))
+		if i == 3 && s.outbox != types.ZeroHash {
+			h = s.outbox
+		}
+		out = append(out, h.Bytes()...)
 	}
 	out = append(out, s.daMode)
 	out = append(out, s.executor[:]...)
@@ -1280,7 +1356,7 @@ func TestSubmitBatchValidateSendBlock(t *testing.T) {
 func TestAdmitInput_AssignsDomainOrdinals(t *testing.T) {
 	storage := feeTestStorage()
 	for i, domain := range []uint32{1, 2, 1, 2, 1} {
-		common.FailIfErr(t, admitInput(storage, domain, testHash(byte(i+1)), types.ZeroHash, nil, nil))
+		common.FailIfErr(t, admitInput(storage, testMomentum(7), domain, testSend(byte(i+1)), nil, types.ZeroHash, nil, nil))
 	}
 
 	for _, w := range []struct {
@@ -1340,7 +1416,7 @@ func batchStorage(t *testing.T) db.DB {
 func admitN(t *testing.T, storage db.DB, domain uint32, n int, fee int64) {
 	t.Helper()
 	for i := 0; i < n; i++ {
-		common.FailIfErr(t, admitInput(storage, domain, types.ZeroHash, types.ZeroHash, nil, big.NewInt(fee)))
+		common.FailIfErr(t, admitInput(storage, testMomentum(7), domain, testSend(byte(i+1)), nil, types.ZeroHash, nil, big.NewInt(fee)))
 	}
 }
 
@@ -1362,18 +1438,15 @@ func cursorOf(t *testing.T, storage db.DB, domain uint32) definition.InputSequen
 	return *cursor
 }
 
-func hasInput(t *testing.T, storage db.DB, domain uint32, ordinal, global uint64) (record, entry bool) {
+// hasInput reports whether the per-input record at (domain, ordinal)
+// exists.
+func hasInput(t *testing.T, storage db.DB, domain uint32, ordinal uint64) bool {
 	t.Helper()
-	_, err := definition.GetAssignedIndexRecord(storage, domain, global)
+	_, err := definition.GetDomainInputOrdinal(storage, domain, ordinal)
 	if err != nil && err != constants.ErrDataNonExistent {
 		t.Fatal(err)
 	}
-	record = err == nil
-	_, err = definition.GetDomainInputOrdinal(storage, domain, ordinal)
-	if err != nil && err != constants.ErrDataNonExistent {
-		t.Fatal(err)
-	}
-	return record, err == nil
+	return err == nil
 }
 
 func TestAcceptBatch_AcceptsFirstAndChainedBatches(t *testing.T) {
@@ -1389,26 +1462,116 @@ func TestAcceptBatch_AcceptsFirstAndChainedBatches(t *testing.T) {
 	if got := cursorOf(t, storage, batchDomain); got.ConsumedInputCount != 2 || got.NextBatchId != 1 {
 		t.Fatalf("unexpected cursor %+v", got)
 	}
-	pending, err := definition.GetPendingFee(storage, feeEpochOf(submitHeight0), "pillar-a")
+	for ordinal := uint64(0); ordinal < 5; ordinal++ {
+		if got, want := hasInput(t, storage, batchDomain, ordinal), ordinal >= 2; got != want {
+			t.Fatalf("after batch 0, ordinal %d present: %v want %v", ordinal, got, want)
+		}
+	}
+	pending, err := definition.GetPendingFeesForEpoch(storage, feeEpochOf(submitHeight0))
 	common.FailIfErr(t, err)
-	expectBig(t, "pending fee", pending.Amount, 6)
+	if len(pending) != 0 {
+		t.Fatalf("expected no pending fee record, got %d", len(pending))
+	}
+	if _, err := definition.GetFeeEpoch(storage, feeEpochOf(submitHeight0)); err != nil {
+		t.Fatalf("expected the epoch queued, got %v", err)
+	}
 
 	common.FailIfErr(t, submitBatch(t, storage, submitHeight0+1, batchSpec{domain: batchDomain, batchId: 1, first: 2, last: 4, pre: rootOf(0x51), post: rootOf(0x52)}))
 	if got := cursorOf(t, storage, batchDomain); got.ConsumedInputCount != 5 || got.NextBatchId != 2 {
 		t.Fatalf("unexpected cursor %+v", got)
 	}
+	for ordinal := uint64(2); ordinal < 5; ordinal++ {
+		if hasInput(t, storage, batchDomain, ordinal) {
+			t.Fatalf("after batch 1, ordinal %d still present", ordinal)
+		}
+	}
 }
 
-func TestAcceptBatch_AcceptsDepositSummary(t *testing.T) {
-	storage := batchStorage(t)
-	common.FailIfErr(t, admitInput(storage, batchDomain, types.ZeroHash, znnAssetId(), big.NewInt(5), nil))
-	summary := flowSummary(flowEntry(znnAssetId(), 5, 0))
-	common.FailIfErr(t, submitBatch(t, storage, submitHeight0, batchSpec{domain: batchDomain, first: 0, last: 0, summary: summary}))
+func creditedOf(t *testing.T, storage db.DB, domain uint32, asset types.Hash) int64 {
+	t.Helper()
+	total, err := definition.GetCumulativeDepositTotal(storage, domain, asset)
+	common.FailIfErr(t, err)
+	return total.CumulativeCredited.Int64()
+}
 
-	bad := batchStorage(t)
-	common.FailIfErr(t, admitInput(bad, batchDomain, types.ZeroHash, znnAssetId(), big.NewInt(5), nil))
-	err := submitBatch(t, bad, submitHeight0, batchSpec{domain: batchDomain, first: 0, last: 0, summary: flowSummary(flowEntry(znnAssetId(), 4, 0))})
-	expectErr(t, "wrong credit", err, constants.ErrSettlementInvalidAssetFlow)
+func TestAcceptBatch_CreditBoundedByDeposits(t *testing.T) {
+	znn := znnAssetId()
+	deposit := func(storage db.DB, n byte, amount int64) {
+		common.FailIfErr(t, admitInput(storage, testMomentum(7), batchDomain, testSend(n), nil, znn, big.NewInt(amount), nil))
+	}
+
+	t.Run("over", func(t *testing.T) {
+		storage := batchStorage(t)
+		deposit(storage, 1, 5)
+		err := submitBatch(t, storage, submitHeight0, batchSpec{domain: batchDomain, first: 0, last: 0, summary: flowSummary(flowEntry(znn, 6, 0))})
+		expectErr(t, "credit above deposits", err, constants.ErrSettlementInvalidAssetFlow)
+		if _, err := definition.GetBatchEntry(storage, batchDomain, 0); err != constants.ErrDataNonExistent {
+			t.Fatalf("expected no batch, got %v", err)
+		}
+		if got := cursorOf(t, storage, batchDomain); got != (definition.InputSequenceCursor{DomainId: batchDomain}) {
+			t.Fatalf("cursor changed to %+v", got)
+		}
+		if !hasInput(t, storage, batchDomain, 0) {
+			t.Fatal("record deleted by a rejected batch")
+		}
+		if got := creditedOf(t, storage, batchDomain, znn); got != 0 {
+			t.Fatalf("credited %d want 0", got)
+		}
+	})
+
+	t.Run("exact boundary", func(t *testing.T) {
+		storage := batchStorage(t)
+		deposit(storage, 1, 5)
+		common.FailIfErr(t, submitBatch(t, storage, submitHeight0, batchSpec{domain: batchDomain, first: 0, last: 0, post: rootOf(0x51), summary: flowSummary(flowEntry(znn, 5, 0))}))
+		if got := creditedOf(t, storage, batchDomain, znn); got != 5 {
+			t.Fatalf("credited %d want 5", got)
+		}
+		deposit(storage, 2, 3)
+		err := submitBatch(t, storage, submitHeight0, batchSpec{domain: batchDomain, batchId: 1, first: 1, last: 1, pre: rootOf(0x51), post: rootOf(0x52), summary: flowSummary(flowEntry(znn, 4, 0))})
+		expectErr(t, "credit 9 of 8", err, constants.ErrSettlementInvalidAssetFlow)
+		common.FailIfErr(t, submitBatch(t, storage, submitHeight0, batchSpec{domain: batchDomain, batchId: 1, first: 1, last: 1, pre: rootOf(0x51), post: rootOf(0x52), summary: flowSummary(flowEntry(znn, 3, 0))}))
+		if got := creditedOf(t, storage, batchDomain, znn); got != 8 {
+			t.Fatalf("credited %d want 8", got)
+		}
+	})
+
+	t.Run("shifted credit", func(t *testing.T) {
+		storage := batchStorage(t)
+		deposit(storage, 1, 5)
+		admitN(t, storage, batchDomain, 1, 0)
+		common.FailIfErr(t, submitBatch(t, storage, submitHeight0, batchSpec{domain: batchDomain, first: 0, last: 0, post: rootOf(0x51)}))
+		common.FailIfErr(t, submitBatch(t, storage, submitHeight0, batchSpec{domain: batchDomain, batchId: 1, first: 1, last: 1, pre: rootOf(0x51), summary: flowSummary(flowEntry(znn, 5, 0))}))
+		if got := creditedOf(t, storage, batchDomain, znn); got != 5 {
+			t.Fatalf("credited %d want 5", got)
+		}
+	})
+
+	t.Run("undeposited asset", func(t *testing.T) {
+		storage := batchStorage(t)
+		admitN(t, storage, batchDomain, 1, 0)
+		err := submitBatch(t, storage, submitHeight0, batchSpec{domain: batchDomain, first: 0, last: 0, summary: flowSummary(flowEntry(qsrAssetId(), 1, 0))})
+		expectErr(t, "no QSR deposit", err, constants.ErrSettlementInvalidAssetFlow)
+	})
+}
+
+func TestAcceptBatch_RefundRelayBoundedByClaimedCredit(t *testing.T) {
+	storage := batchStorage(t)
+	znn := znnAssetId()
+	common.FailIfErr(t, admitInput(storage, testMomentum(7), batchDomain, testSend(1), nil, znn, big.NewInt(10), nil))
+	common.FailIfErr(t, (&definition.AssetConfig{DomainId: batchDomain, AssetId: znn, MaxBatchWithdrawal: big.NewInt(1000)}).Save(storage))
+	seedCounters(t, storage, batchDomain, znn, 10, 0, 0)
+
+	elements := encodeAll(refundMsg(0, 0, relayRecipientA, 6), refundMsg(0, 1, relayRecipientB, 1))
+	tree := buildTestTree(elements)
+	common.FailIfErr(t, submitBatch(t, storage, submitHeight0, batchSpec{
+		domain: batchDomain, first: 0, last: 0, outbox: tree.root(),
+		summary: flowSummary(flowEntry(znn, 6, 7)),
+	}))
+
+	height := submitHeight0 + batchDelay
+	common.FailIfErr(t, registerWithdrawal(storage, height, batchDomain, 0, elements[0], tree.proof(0)))
+	err := registerWithdrawal(storage, height, batchDomain, 0, elements[1], tree.proof(1))
+	expectErr(t, "refund above the claimed credit", err, constants.ErrSettlementWithdrawalCapExceeded)
 }
 
 func TestAcceptBatch_InterleavedDomains(t *testing.T) {
@@ -1451,9 +1614,6 @@ func TestAcceptBatch_RejectsAndWritesNothing(t *testing.T) {
 		{"last not yet assigned", with(func(s *batchSpec) { s.last = 5 }), constants.ErrForbiddenParam},
 		{"last below first", with(func(s *batchSpec) { s.last = 0 }), constants.ErrForbiddenParam},
 		{"last in another domain", with(func(s *batchSpec) { s.last = 2 }), constants.ErrForbiddenParam},
-		{"non-canonical asset", with(func(s *batchSpec) {
-			s.summary = flowSummary(flowEntry(types.HexToHashPanic("0000000000000000000000000000000000000000000000000000000000000001"), 1, 0))
-		}), constants.ErrSettlementInvalidAssetFlow},
 	} {
 		storage := setup()
 		beforeCursor := cursorOf(t, storage, batchDomain)
@@ -1466,19 +1626,29 @@ func TestAcceptBatch_RejectsAndWritesNothing(t *testing.T) {
 		if _, err := definition.GetBatchEntry(storage, batchDomain, 1); err != constants.ErrDataNonExistent {
 			t.Fatalf("%s: expected no batch 1, got %v", c.name, err)
 		}
-		pending, err := definition.GetPendingFee(storage, feeEpochOf(submitHeight0), "pillar-a")
+		pending, err := definition.GetPendingFeesForEpoch(storage, feeEpochOf(submitHeight0))
 		common.FailIfErr(t, err)
-		expectBig(t, c.name+" pending fee", pending.Amount, 3)
+		if len(pending) != 0 {
+			t.Fatalf("%s: expected no pending fee record, got %d", c.name, len(pending))
+		}
 		for _, in := range []struct {
 			domain  uint32
 			ordinal uint64
-			global  uint64
-		}{{batchDomain, 0, 0}, {batchDomain, 1, 1}, {otherDomain, 0, 2}} {
-			if record, entry := hasInput(t, storage, in.domain, in.ordinal, in.global); !record || !entry {
-				t.Fatalf("%s: input %d missing", c.name, in.global)
+			want    bool
+		}{{batchDomain, 0, false}, {batchDomain, 1, true}, {otherDomain, 0, true}} {
+			if got := hasInput(t, storage, in.domain, in.ordinal); got != in.want {
+				t.Fatalf("%s: record (%d, %d) present: %v want %v", c.name, in.domain, in.ordinal, got, in.want)
 			}
 		}
 	}
+
+	var nonCanonical types.Hash
+	nonCanonical[0] = 1
+	copy(nonCanonical[22:], types.ZnnTokenStandard.Bytes())
+	_, _, _, err := decodeBatchCommitment(encodeCommitment(with(func(s *batchSpec) {
+		s.summary = flowSummary(flowEntry(nonCanonical, 1, 0))
+	})))
+	expectErr(t, "non-canonical asset", err, constants.ErrSettlementInvalidAssetFlow)
 }
 
 func TestAcceptBatch_InputCountBound(t *testing.T) {
@@ -1614,120 +1784,41 @@ func submitSingles(t *testing.T, storage db.DB, domain uint32, n int, height uin
 	}
 }
 
-func TestSweep_DeletesTwoFinalizedBatchesPerSubmit(t *testing.T) {
-	storage := batchStorage(t)
-	admitN(t, storage, batchDomain, 5, 0)
-	admitN(t, storage, otherDomain, 1, 0)
-	submitSingles(t, storage, batchDomain, 3, submitHeight0)
-
-	submitSingles(t, storage, batchDomain, 1, submitHeight0+batchDelay)
-	got := cursorOf(t, storage, batchDomain)
-	if got.RecordsSweptThrough != 2 || got.SweptInputCount != 2 || got.NextBatchId != 4 {
-		t.Fatalf("unexpected cursor %+v", got)
-	}
-	for ordinal := uint64(0); ordinal < 2; ordinal++ {
-		if record, entry := hasInput(t, storage, batchDomain, ordinal, ordinal); record || entry {
-			t.Fatalf("ordinal %d not swept", ordinal)
-		}
-	}
-	for ordinal := uint64(2); ordinal < 4; ordinal++ {
-		if record, entry := hasInput(t, storage, batchDomain, ordinal, ordinal); !record || !entry {
-			t.Fatalf("ordinal %d swept", ordinal)
-		}
-	}
-	if record, entry := hasInput(t, storage, otherDomain, 0, 5); !record || !entry {
-		t.Fatal("other domain's input swept")
-	}
-
-	admitN(t, storage, batchDomain, 1, 0)
-	submitSingles(t, storage, batchDomain, 1, submitHeight0+batchDelay)
-	got = cursorOf(t, storage, batchDomain)
-	if got.RecordsSweptThrough != 3 || got.SweptInputCount != 3 {
-		t.Fatalf("expected batch 2 swept and batch 3 kept, got %+v", got)
-	}
-}
-
-func TestSweep_WaitsForFinality(t *testing.T) {
-	storage := batchStorage(t)
-	admitN(t, storage, batchDomain, 3, 0)
-	submitSingles(t, storage, batchDomain, 2, submitHeight0)
-
-	submitSingles(t, storage, batchDomain, 1, submitHeight0+batchDelay-1)
-	got := cursorOf(t, storage, batchDomain)
-	if got.RecordsSweptThrough != 0 || got.SweptInputCount != 0 {
-		t.Fatalf("expected nothing swept, got %+v", got)
-	}
-	if record, entry := hasInput(t, storage, batchDomain, 0, 0); !record || !entry {
-		t.Fatal("input 0 deleted before its batch finalized")
-	}
-}
-
-func TestSweep_StopsAtUnfinalizedHead(t *testing.T) {
-	storage := batchStorage(t)
-	admitN(t, storage, batchDomain, 3, 0)
-	submitSingles(t, storage, batchDomain, 1, submitHeight0)
-	common.FailIfErr(t, (&definition.DomainConfig{DomainId: batchDomain, WithdrawalDelay: 1}).Save(storage))
-	submitSingles(t, storage, batchDomain, 1, submitHeight0+2)
-
-	// batch 1 finalizes at submitHeight0+3 while batch 0 finalizes at +10
-	common.FailIfErr(t, (&definition.DomainConfig{DomainId: batchDomain, WithdrawalDelay: batchDelay}).Save(storage))
-	submitSingles(t, storage, batchDomain, 1, submitHeight0+5)
-	got := cursorOf(t, storage, batchDomain)
-	if got.RecordsSweptThrough != 0 || got.SweptInputCount != 0 {
-		t.Fatalf("expected nothing swept, got %+v", got)
-	}
-	if record, entry := hasInput(t, storage, batchDomain, 1, 1); !record || !entry {
-		t.Fatal("input 1 deleted while batch 0 was unfinalized")
-	}
-}
-
-func TestSweep_RejectedSubmitSweepsNothing(t *testing.T) {
-	storage := batchStorage(t)
-	admitN(t, storage, batchDomain, 2, 0)
-	submitSingles(t, storage, batchDomain, 1, submitHeight0)
-
-	err := submitBatch(t, storage, submitHeight0+batchDelay, batchSpec{domain: batchDomain, batchId: 1, first: 1, last: 1, pre: rootOf(0x99)})
-	expectErr(t, "wrong pre root", err, constants.ErrForbiddenParam)
-	if got := cursorOf(t, storage, batchDomain); got.RecordsSweptThrough != 0 {
-		t.Fatalf("unexpected cursor %+v", got)
-	}
-	if record, entry := hasInput(t, storage, batchDomain, 0, 0); !record || !entry {
-		t.Fatal("input 0 deleted by a rejected submit")
-	}
-}
-
-func TestSweep_MultiInputBatchesAmongInterleavedDomains(t *testing.T) {
+func TestAcceptBatch_DeletesConsumedRecords(t *testing.T) {
 	storage := batchStorage(t)
 	// globals: A0 B1 A2 A3 B4 A5 A6
 	for _, domain := range []uint32{batchDomain, otherDomain, batchDomain, batchDomain, otherDomain, batchDomain, batchDomain} {
 		admitN(t, storage, domain, 1, 0)
 	}
-	common.FailIfErr(t, submitBatch(t, storage, submitHeight0, batchSpec{domain: batchDomain, first: 0, last: 2, post: rootOf(0x50)}))
-	common.FailIfErr(t, submitBatch(t, storage, submitHeight0, batchSpec{domain: batchDomain, batchId: 1, first: 3, last: 5, pre: rootOf(0x50), post: rootOf(0x51)}))
+	headBefore, err := definition.GetInputChainHead(storage, batchDomain)
+	common.FailIfErr(t, err)
 
-	// both batches finalize at submitHeight0+batchDelay, so the sweep deletes their four inputs.
-	common.FailIfErr(t, submitBatch(t, storage, submitHeight0+batchDelay, batchSpec{domain: batchDomain, batchId: 2, first: 6, last: 6, pre: rootOf(0x51)}))
-	got := cursorOf(t, storage, batchDomain)
-	if got.RecordsSweptThrough != 2 || got.SweptInputCount != 4 {
-		t.Fatalf("unexpected cursor %+v", got)
-	}
-	for ordinal, global := range []uint64{0, 2, 3, 5, 6} {
-		record, entry := hasInput(t, storage, batchDomain, uint64(ordinal), global)
-		if ordinal < 4 && (record || entry) {
-			t.Fatalf("ordinal %d (global %d) not swept", ordinal, global)
-		}
-		if ordinal == 4 && (!record || !entry) {
-			t.Fatalf("ordinal %d (global %d) swept", ordinal, global)
+	common.FailIfErr(t, submitBatch(t, storage, submitHeight0, batchSpec{domain: batchDomain, first: 0, last: 2, post: rootOf(0x50)}))
+	for ordinal, want := range []bool{false, false, true, true, true} {
+		if got := hasInput(t, storage, batchDomain, uint64(ordinal)); got != want {
+			t.Fatalf("after batch 0, ordinal %d present: %v want %v", ordinal, got, want)
 		}
 	}
-	for ordinal, global := range []uint64{1, 4} {
-		if record, entry := hasInput(t, storage, otherDomain, uint64(ordinal), global); !record || !entry {
-			t.Fatalf("other domain input %d swept", global)
+	for ordinal := uint64(0); ordinal < 2; ordinal++ {
+		if !hasInput(t, storage, otherDomain, ordinal) {
+			t.Fatalf("other domain ordinal %d deleted", ordinal)
+		}
+	}
+	headAfter, err := definition.GetInputChainHead(storage, batchDomain)
+	common.FailIfErr(t, err)
+	if headAfter.Value != headBefore.Value {
+		t.Fatalf("head changed from %s to %s", headBefore.Value, headAfter.Value)
+	}
+
+	common.FailIfErr(t, submitBatch(t, storage, submitHeight0, batchSpec{domain: batchDomain, batchId: 1, first: 3, last: 5, pre: rootOf(0x50), post: rootOf(0x51)}))
+	for ordinal, want := range []bool{false, false, false, false, true} {
+		if got := hasInput(t, storage, batchDomain, uint64(ordinal)); got != want {
+			t.Fatalf("after batch 1, ordinal %d present: %v want %v", ordinal, got, want)
 		}
 	}
 }
 
-func TestAcceptBatch_RejectionsLeaveSweepableStateUntouched(t *testing.T) {
+func TestAcceptBatch_RejectionsKeepRecords(t *testing.T) {
 	setup := func() db.DB {
 		storage := batchStorage(t)
 		admitN(t, storage, batchDomain, 3, 0)
@@ -1768,8 +1859,8 @@ func TestAcceptBatch_RejectionsLeaveSweepableStateUntouched(t *testing.T) {
 		if got := cursorOf(t, storage, batchDomain); got != before {
 			t.Fatalf("%s: cursor changed to %+v", c.name, got)
 		}
-		if record, entry := hasInput(t, storage, batchDomain, 0, 0); !record || !entry {
-			t.Fatalf("%s: input 0 swept", c.name)
+		if !hasInput(t, storage, batchDomain, 2) {
+			t.Fatalf("%s: ordinal 2 deleted", c.name)
 		}
 	}
 }

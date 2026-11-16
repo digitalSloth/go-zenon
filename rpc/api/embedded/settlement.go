@@ -37,10 +37,8 @@ type SettlementDomainPauseState struct {
 }
 
 type SettlementInputCursor struct {
-	ConsumedInputCount  uint64 `json:"consumedInputCount"`
-	NextBatchId         uint64 `json:"nextBatchId"`
-	RecordsSweptThrough uint64 `json:"recordsSweptThrough"`
-	SweptInputCount     uint64 `json:"sweptInputCount"`
+	ConsumedInputCount uint64 `json:"consumedInputCount"`
+	NextBatchId        uint64 `json:"nextBatchId"`
 }
 
 type SettlementEscapeHatch struct {
@@ -69,6 +67,7 @@ type SettlementDomainInfo struct {
 	PauseState          *SettlementPauseState  `json:"pauseState"`
 	InputCursor         *SettlementInputCursor `json:"inputCursor"`
 	ReceivedInputCount  uint64                 `json:"receivedInputCount"`
+	InputChainHead      types.Hash             `json:"inputChainHead"`
 	EscapeHatch         *SettlementEscapeHatch `json:"escapeHatch"`
 }
 
@@ -531,6 +530,10 @@ func toSettlementDomainInfo(storage db.DB, record *definition.DomainRecord) (*Se
 	if err != nil {
 		return nil, err
 	}
+	head, err := definition.GetInputChainHead(storage, record.DomainId)
+	if err != nil {
+		return nil, err
+	}
 	info := &SettlementDomainInfo{
 		DomainId:            record.DomainId,
 		DomainClass:         record.DomainClass,
@@ -552,12 +555,11 @@ func toSettlementDomainInfo(storage db.DB, record *definition.DomainRecord) (*Se
 		ApprovedDAModes:     make([]int, 0),
 		PauseState:          &SettlementPauseState{SubmitPaused: pause.SubmitPaused, RelayPaused: pause.RelayPaused},
 		InputCursor: &SettlementInputCursor{
-			ConsumedInputCount:  cursor.ConsumedInputCount,
-			NextBatchId:         cursor.NextBatchId,
-			RecordsSweptThrough: cursor.RecordsSweptThrough,
-			SweptInputCount:     cursor.SweptInputCount,
+			ConsumedInputCount: cursor.ConsumedInputCount,
+			NextBatchId:        cursor.NextBatchId,
 		},
 		ReceivedInputCount: counter.Count,
+		InputChainHead:     head.Value,
 	}
 	for _, mode := range modes.Modes {
 		info.ApprovedDAModes = append(info.ApprovedDAModes, int(mode))

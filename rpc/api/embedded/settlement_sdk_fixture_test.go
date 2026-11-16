@@ -26,8 +26,9 @@ func TestDumpSettlementSdkRpcFixture(t *testing.T) {
 		MinExecutors: 2, ProposerPolicy: 0, FinalityModel: 2, Status: 0,
 		WithdrawalDelay: 100800, RuntimeUpgradeDelay: 201600, ApprovedDAModes: []int{0},
 		PauseState:         &SettlementPauseState{SubmitPaused: false, RelayPaused: true},
-		InputCursor:        &SettlementInputCursor{ConsumedInputCount: 7, NextBatchId: 2, RecordsSweptThrough: 1, SweptInputCount: 3},
+		InputCursor:        &SettlementInputCursor{ConsumedInputCount: 7, NextBatchId: 2},
 		ReceivedInputCount: 11,
+		InputChainHead:     h(15),
 		EscapeHatch:        &SettlementEscapeHatch{TriggeredAtHeight: 555},
 	}
 	domainBare := &SettlementDomainInfo{
