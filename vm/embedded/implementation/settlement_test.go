@@ -3009,3 +3009,48 @@ func TestOutboxProofRoot_FrozenConformanceVector(t *testing.T) {
 		}
 	}
 }
+
+// depositContext serves a custody deposit from a storage; the deposit
+// reads nothing else from the context when the asset has a config.
+type depositContext struct {
+	vm_context.AccountVmContext
+	storage db.DB
+}
+
+func (c *depositContext) Storage() db.DB { return c.storage }
+
+func TestCustodyDeposit_RejectsTotalDepositedPastU256(t *testing.T) {
+	storage := feeTestStorage()
+	asset := definition.AssetIdFromZTS(types.ZnnTokenStandard)
+	common.FailIfErr(t, (&definition.AssetConfig{DomainId: 1, AssetId: asset, MaxBatchWithdrawal: common.BigP256m1}).Save(storage))
+	start := new(big.Int).Sub(common.BigP256m1, big.NewInt(5))
+	common.FailIfErr(t, (&definition.ConservationCounters{
+		DomainId:                 1,
+		AssetId:                  asset,
+		TotalDeposited:           start,
+		PendingWithdrawalReserve: big.NewInt(0),
+		TotalReleased:            big.NewInt(0),
+	}).Save(storage))
+	context := &depositContext{storage: storage}
+	send := func(amount int64) *nom.AccountBlock {
+		return &nom.AccountBlock{TokenStandard: types.ZnnTokenStandard, Amount: big.NewInt(amount)}
+	}
+
+	if _, err := custodyDeposit(context, 1, send(6)); err != constants.ErrInvalidTokenOrAmount {
+		t.Fatalf("expected ErrInvalidTokenOrAmount, got %v", err)
+	}
+	counters, err := definition.GetConservationCounters(storage, 1, asset)
+	common.FailIfErr(t, err)
+	if counters.TotalDeposited.Cmp(start) != 0 {
+		t.Fatalf("expected counters unchanged, got %v", counters.TotalDeposited)
+	}
+
+	if _, err := custodyDeposit(context, 1, send(5)); err != nil {
+		t.Fatalf("expected the deposit to succeed, got %v", err)
+	}
+	counters, err = definition.GetConservationCounters(storage, 1, asset)
+	common.FailIfErr(t, err)
+	if counters.TotalDeposited.Cmp(common.BigP256m1) != 0 {
+		t.Fatalf("expected TotalDeposited at the bound, got %v", counters.TotalDeposited)
+	}
+}

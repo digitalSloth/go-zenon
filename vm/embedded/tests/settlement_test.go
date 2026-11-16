@@ -1247,6 +1247,137 @@ func TestSettlement_Deposit_SendValidation(t *testing.T) {
 	z.InsertNewMomentum()
 }
 
+// issueUserToken issues a token owned by g.User1 and returns its ZTS.
+func issueUserToken(t *testing.T, z mock.MockZenon) types.ZenonTokenStandard {
+	t.Helper()
+	z.SaveLogs(common.EmbeddedLogger)
+	settlementCall(t, z, issue(g.User1.Address, "test.tok3n_na-m3", "TEST", "", big.NewInt(100), big.NewInt(1000), 1, true, true, false), nil)
+	autoreceive(t, z, g.User1.Address)
+	list, err := embedded.NewTokenApi(z).GetByOwner(g.User1.Address, 0, 10)
+	common.FailIfErr(t, err)
+	if list.Count != 1 {
+		t.Fatalf("expected 1 issued token, got %d", list.Count)
+	}
+	return list.List[0].ZenonTokenStandard
+}
+
+// moveTokenToBridge transfers the ownership of zts from g.User1 to an
+// embedded contract.
+func moveTokenToBridge(t *testing.T, z mock.MockZenon, zts types.ZenonTokenStandard) {
+	t.Helper()
+	settlementCall(t, z, &nom.AccountBlock{
+		Address:   g.User1.Address,
+		ToAddress: types.TokenContract,
+		Data: definition.ABIToken.PackMethodPanic(definition.UpdateTokenMethodName,
+			zts, types.BridgeContract, true, true),
+	}, nil)
+}
+
+func assetConfigOf(t *testing.T, z mock.MockZenon, domainId uint32, assetId types.Hash) (*definition.AssetConfig, error) {
+	t.Helper()
+	return definition.GetAssetConfig(settlementStorage(t, z), domainId, assetId)
+}
+
+func TestSettlement_Deposit_UserTokenWritesUncappedConfig(t *testing.T) {
+	z := newSettlementZenon(t)
+	constants.MinSoftDelay = 10
+	registerDomains(t, z, 1, 2)
+	zts := issueUserToken(t, z)
+	asset := assetIdFor(zts)
+	target := types.Hash{0x07}
+	user := g.User1.Address
+
+	settlementCall(t, z, setAssetConfigStep(g.User5.Address, 1, asset, big.NewInt(1000)), constants.ErrForbiddenParam)
+	if _, err := assetConfigOf(t, z, 1, asset); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no record, got %v", err)
+	}
+
+	paused := phase1Domain(1)
+	paused.Status = definition.DomainStatusPaused
+	settlementCall(t, z, registerDomainStep(g.User5.Address, paused), nil)
+	settlementCall(t, z, depositStep(user, zts, 10, 1, target, 5000), constants.ErrForbiddenParam)
+	autoreceive(t, z, user)
+	if _, err := assetConfigOf(t, z, 1, asset); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no record in a paused domain, got %v", err)
+	}
+	settlementCall(t, z, registerDomainStep(g.User5.Address, phase1Domain(1)), nil)
+
+	settlementCall(t, z, depositStep(user, zts, 10, 1, target, 5000), nil)
+	config, err := assetConfigOf(t, z, 1, asset)
+	common.FailIfErr(t, err)
+	if config.MaxBatchWithdrawal.Cmp(common.BigP256m1) != 0 {
+		t.Fatalf("expected uncapped record, got %v", config.MaxBatchWithdrawal)
+	}
+	if got := totalDepositedOf(t, z, 1, asset); got.Cmp(big.NewInt(10)) != 0 {
+		t.Fatalf("expected TotalDeposited 10, got %v", got)
+	}
+	if _, err := assetConfigOf(t, z, 2, asset); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no record in domain 2, got %v", err)
+	}
+
+	moveTokenToBridge(t, z, zts)
+	settlementCall(t, z, depositStep(user, zts, 5, 1, target, 5000), nil)
+	config, err = assetConfigOf(t, z, 1, asset)
+	common.FailIfErr(t, err)
+	if config.MaxBatchWithdrawal.Cmp(common.BigP256m1) != 0 {
+		t.Fatalf("expected record to stay uncapped, got %v", config.MaxBatchWithdrawal)
+	}
+	if got := totalDepositedOf(t, z, 1, asset); got.Cmp(big.NewInt(15)) != 0 {
+		t.Fatalf("expected TotalDeposited 15, got %v", got)
+	}
+	settlementCall(t, z, setAssetConfigStep(g.User5.Address, 1, asset, big.NewInt(1000)), constants.ErrForbiddenParam)
+
+	settlementCall(t, z, depositStep(user, zts, 5, 2, target, 5000), constants.ErrInvalidToken)
+	autoreceive(t, z, user)
+	if _, err := assetConfigOf(t, z, 2, asset); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no record in domain 2, got %v", err)
+	}
+}
+
+func TestSettlement_CallL2_UserTokenWritesUncappedConfig(t *testing.T) {
+	z := newSettlementZenon(t)
+	constants.MinSoftDelay = 10
+	registerDomains(t, z, 1)
+	zts := issueUserToken(t, z)
+	asset := assetIdFor(zts)
+
+	settlementCall(t, z, callL2Step(g.User1.Address, zts, 10, 1, types.Hash{0x07}, 5000, []byte{0x01}), nil)
+	config, err := assetConfigOf(t, z, 1, asset)
+	common.FailIfErr(t, err)
+	if config.MaxBatchWithdrawal.Cmp(common.BigP256m1) != 0 {
+		t.Fatalf("expected uncapped record, got %v", config.MaxBatchWithdrawal)
+	}
+	if got := totalDepositedOf(t, z, 1, asset); got.Cmp(big.NewInt(10)) != 0 {
+		t.Fatalf("expected TotalDeposited 10, got %v", got)
+	}
+}
+
+func TestSettlement_EmbeddedOwnedAssetsStayAdminCapped(t *testing.T) {
+	z := newSettlementZenon(t)
+	constants.MinSoftDelay = 10
+	registerDomains(t, z, 1)
+	userToken := issueUserToken(t, z)
+	moveTokenToBridge(t, z, userToken)
+	user := g.User1.Address
+	target := types.Hash{0x07}
+
+	for _, zts := range []types.ZenonTokenStandard{types.ZnnTokenStandard, types.QsrTokenStandard, userToken} {
+		asset := assetIdFor(zts)
+		settlementCall(t, z, depositStep(user, zts, 5, 1, target, 5000), constants.ErrInvalidToken)
+		autoreceive(t, z, user)
+		if _, err := assetConfigOf(t, z, 1, asset); err != constants.ErrDataNonExistent {
+			t.Fatalf("expected no record for %v, got %v", zts, err)
+		}
+		configureAsset(t, z, 1, asset)
+		config, err := assetConfigOf(t, z, 1, asset)
+		common.FailIfErr(t, err)
+		if config.MaxBatchWithdrawal.Cmp(big.NewInt(1000)) != 0 {
+			t.Fatalf("expected cap 1000 for %v, got %v", zts, config.MaxBatchWithdrawal)
+		}
+		settlementCall(t, z, depositStep(user, zts, 5, 1, target, 5000), nil)
+	}
+}
+
 func TestSettlement_Deposit_IgnoresPauseScopes(t *testing.T) {
 	z := newSettlementZenon(t)
 	constants.MinSoftDelay = 10
