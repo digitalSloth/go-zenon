@@ -8,6 +8,7 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/zenon-network/go-zenon/common"
+	"github.com/zenon-network/go-zenon/common/crypto"
 	"github.com/zenon-network/go-zenon/common/db"
 	"github.com/zenon-network/go-zenon/common/types"
 	"github.com/zenon-network/go-zenon/vm/abi"
@@ -32,7 +33,8 @@ const (
 			{"name":"domainId","type":"uint32"},
 			{"name":"domainClass","type":"uint8"},
 			{"name":"runtimeKind","type":"uint8"},
-			{"name":"stfSpecHash","type":"hash"},
+			{"name":"genesisStateRoot","type":"hash"},
+			{"name":"runtimeConfig","type":"bytes"},
 			{"name":"inputSource","type":"uint8"},
 			{"name":"execProfile","type":"uint8"},
 			{"name":"foreignProfile","type":"uint8"},
@@ -111,6 +113,8 @@ const (
 			{"name":"domainClass","type":"uint8"},
 			{"name":"runtimeKind","type":"uint8"},
 			{"name":"stfSpecHash","type":"hash"},
+			{"name":"genesisStateRoot","type":"hash"},
+			{"name":"runtimeConfig","type":"bytes"},
 			{"name":"inputSource","type":"uint8"},
 			{"name":"execProfile","type":"uint8"},
 			{"name":"foreignProfile","type":"uint8"},
@@ -369,6 +373,13 @@ const (
 // DomainRecord.runtimeKind
 const (
 	RuntimeKindWASM uint8 = iota
+	RuntimeKindEVM
+)
+
+// RuntimeConfig.storageFees
+const (
+	StorageFeesSettlementQuota uint8 = iota
+	StorageFeesRuntime
 )
 
 // DomainRecord.inputSource
@@ -503,18 +514,20 @@ func (k *DomainRecordKey) Key() []byte {
 
 type DomainRecord struct {
 	DomainRecordKey
-	DomainClass    uint8
-	RuntimeKind    uint8
-	StfSpecHash    types.Hash
-	InputSource    uint8
-	ExecProfile    uint8
-	ForeignProfile uint8
-	ProfileConfig  []byte
-	ChainBinding   []byte
-	MinExecutors   uint8
-	ProposerPolicy uint8
-	FinalityModel  uint8
-	Status         uint8
+	DomainClass      uint8
+	RuntimeKind      uint8
+	StfSpecHash      types.Hash
+	GenesisStateRoot types.Hash
+	RuntimeConfig    []byte
+	InputSource      uint8
+	ExecProfile      uint8
+	ForeignProfile   uint8
+	ProfileConfig    []byte
+	ChainBinding     []byte
+	MinExecutors     uint8
+	ProposerPolicy   uint8
+	FinalityModel    uint8
+	Status           uint8
 }
 
 func (d *DomainRecord) Save(context db.DB) error {
@@ -523,6 +536,8 @@ func (d *DomainRecord) Save(context db.DB) error {
 		d.DomainClass,
 		d.RuntimeKind,
 		d.StfSpecHash,
+		d.GenesisStateRoot,
+		d.RuntimeConfig,
 		d.InputSource,
 		d.ExecProfile,
 		d.ForeignProfile,
@@ -538,6 +553,84 @@ func (d *DomainRecord) Save(context db.DB) error {
 	}
 	return context.Put(d.Key(), data)
 }
+
+// ComputeStfSpecHash returns the derived stfSpecHash: SHA3-256 over
+// runtimeKind, genesisStateRoot, runtimeConfig, domainClass,
+// inputSource, execProfile, foreignProfile, profileConfig and
+// chainBinding, each byte string prefixed by its u32 length.
+func (d *DomainRecord) ComputeStfSpecHash() types.Hash {
+	return types.BytesToHashPanic(crypto.Hash(
+		[]byte{d.RuntimeKind},
+		d.GenesisStateRoot.Bytes(),
+		common.Uint32ToBytes(uint32(len(d.RuntimeConfig))), d.RuntimeConfig,
+		[]byte{d.DomainClass, d.InputSource, d.ExecProfile, d.ForeignProfile},
+		common.Uint32ToBytes(uint32(len(d.ProfileConfig))), d.ProfileConfig,
+		common.Uint32ToBytes(uint32(len(d.ChainBinding))), d.ChainBinding,
+	))
+}
+
+// runtimeConfigVersion is the only runtime_config_version Settlement
+// accepts.
+const runtimeConfigVersion uint16 = 1
+
+const runtimeConfigV1Size = 40
+
+// RuntimeConfig is a domain's runtimeConfig: the bounds of its runtime's
+// input and output envelope and its storage-fee layer.
+type RuntimeConfig struct {
+	MaxCallPayload        uint32
+	MaxInputGas           uint64
+	MaxReturnData         uint32
+	MaxExecutionResult    uint32
+	MaxStateValueSize     uint32
+	MaxEventsPerExecution uint16
+	MaxEventDataSize      uint32
+	MaxTopicsPerEvent     uint8
+	MaxOutboxPerExecution uint16
+	MaxChunkedPayload     uint32
+	StorageFees           uint8
+}
+
+// DecodeRuntimeConfig decodes a version-1 RuntimeConfig. It returns
+// constants.ErrForbiddenParam when len(b) != 40 or the version is not
+// runtimeConfigVersion. It checks no bound.
+func DecodeRuntimeConfig(b []byte) (*RuntimeConfig, error) {
+	if len(b) != runtimeConfigV1Size || binary.BigEndian.Uint16(b[0:2]) != runtimeConfigVersion {
+		return nil, constants.ErrForbiddenParam
+	}
+	return &RuntimeConfig{
+		MaxCallPayload:        binary.BigEndian.Uint32(b[2:6]),
+		MaxInputGas:           binary.BigEndian.Uint64(b[6:14]),
+		MaxReturnData:         binary.BigEndian.Uint32(b[14:18]),
+		MaxExecutionResult:    binary.BigEndian.Uint32(b[18:22]),
+		MaxStateValueSize:     binary.BigEndian.Uint32(b[22:26]),
+		MaxEventsPerExecution: binary.BigEndian.Uint16(b[26:28]),
+		MaxEventDataSize:      binary.BigEndian.Uint32(b[28:32]),
+		MaxTopicsPerEvent:     b[32],
+		MaxOutboxPerExecution: binary.BigEndian.Uint16(b[33:35]),
+		MaxChunkedPayload:     binary.BigEndian.Uint32(b[35:39]),
+		StorageFees:           b[39],
+	}, nil
+}
+
+// Encode returns the canonical version-1 encoding of c.
+func (c *RuntimeConfig) Encode() []byte {
+	b := make([]byte, runtimeConfigV1Size)
+	binary.BigEndian.PutUint16(b[0:2], runtimeConfigVersion)
+	binary.BigEndian.PutUint32(b[2:6], c.MaxCallPayload)
+	binary.BigEndian.PutUint64(b[6:14], c.MaxInputGas)
+	binary.BigEndian.PutUint32(b[14:18], c.MaxReturnData)
+	binary.BigEndian.PutUint32(b[18:22], c.MaxExecutionResult)
+	binary.BigEndian.PutUint32(b[22:26], c.MaxStateValueSize)
+	binary.BigEndian.PutUint16(b[26:28], c.MaxEventsPerExecution)
+	binary.BigEndian.PutUint32(b[28:32], c.MaxEventDataSize)
+	b[32] = c.MaxTopicsPerEvent
+	binary.BigEndian.PutUint16(b[33:35], c.MaxOutboxPerExecution)
+	binary.BigEndian.PutUint32(b[35:39], c.MaxChunkedPayload)
+	b[39] = c.StorageFees
+	return b
+}
+
 func (d *DomainRecord) Delete(context db.DB) error {
 	return context.Delete(d.Key())
 }

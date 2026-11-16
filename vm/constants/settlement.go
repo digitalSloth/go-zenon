@@ -1,11 +1,14 @@
 package constants
 
-import "math/big"
+import (
+	"math"
+	"math/big"
+)
 
 // Fixed Settlement protocol constants (sizes in bytes unless noted).
 const (
 	MaxOnChainCommitmentSize       = 1024 * 15 // 15 KiB
-	MaxCallPayload                 = 1024 * 8  // 8 KiB
+	MaxCallPayload                 = 1024 * 8  // 8 KiB; WASM default of runtimeConfig.max_call_payload (SPEC §19.2); Settlement enforces the domain's value
 	MaxExecutionResult             = 1024 * 32 // 32 KiB
 	MaxBatchInputs                 = 64
 	MaxDeployChunkData             = 1024 * 15  // 15 KiB
@@ -55,18 +58,23 @@ var (
 	// pre-mainnet; finalize before mainnet
 	MaxBatchWithdrawalCeiling = new(big.Int).Mul(big.NewInt(1_000_000), big.NewInt(Decimals))
 
-	// MaxInputGas is the ceiling on a CallL2 or Deposit plasma_limit, and so on the
-	// L2 gas budget one input can authorize. It is sized from the batch rather than
-	// the input: an honest executor's worst case is MaxBatchInputs * MaxInputGas,
-	// which at this value fits the 60 s batch budget on the reference executor
-	// hardware.
-	//
-	// It stays below math.MaxInt64 so every admissible budget fits a signed 64-bit
-	// metering ledger, which is what lets the runtime forbid clamping: a budget it
-	// cannot represent is one Settlement would not have admitted.
+	// MaxInputGas is the WASM domain default of runtimeConfig.max_input_gas under
+	// the ATTESTATION profile and metering_version = 1. It is sized from the batch
+	// rather than the input: an honest executor's worst case is
+	// MaxBatchInputs * MaxInputGas, which at this value fits the 60 s batch budget
+	// on the reference executor hardware. Settlement enforces the domain's
+	// registered value, not this constant.
 	//
 	// pre-mainnet; finalize before mainnet
 	MaxInputGas = uint64(100_000_000)
+
+	// MaxRuntimeValueCeiling is the Core ceiling on the three byte-size
+	// runtimeConfig fields max_execution_result, max_state_value_size and
+	// max_event_data_size. It bounds the per-input witness and trace a
+	// validity proof must cover.
+	//
+	// pre-mainnet; finalize before mainnet
+	MaxRuntimeValueCeiling = uint32(1024 * 1024)
 
 	// Reserved for MINTED custody, symmetric to MaxBatchWithdrawal. Nothing reads
 	// it while ESCROW is the only custody mode.
@@ -116,11 +124,17 @@ func IsRuntimeUpgradeDelayValid(upgradeDelay, activeWithdrawalDelay uint64) bool
 	return upgradeDelay >= activeWithdrawalDelay && upgradeDelay <= WithdrawalDelayMax
 }
 
-// IsInputGasInBounds reports whether a CallL2 or Deposit plasma_limit is within
-// the ceiling on one input's L2 gas budget. A send exceeding it is rejected at
-// send validation and never becomes an input.
-func IsInputGasInBounds(plasmaLimit uint64) bool {
-	return plasmaLimit <= MaxInputGas
+// IsInputGasInBounds reports whether an L2 gas value is below 2^63 - 1, the
+// Core bound on every domain's max_input_gas, so every admissible budget fits
+// the runtime's signed 64-bit metering ledger.
+func IsInputGasInBounds(gas uint64) bool {
+	return gas < math.MaxInt64
+}
+
+// IsRuntimeValueInBounds reports whether a byte-size runtimeConfig field is
+// non-zero and within MaxRuntimeValueCeiling.
+func IsRuntimeValueInBounds(v uint32) bool {
+	return v >= 1 && v <= MaxRuntimeValueCeiling
 }
 
 // IsZnnPerByteOfBytecodeInBounds reports whether a bytecode fee price is

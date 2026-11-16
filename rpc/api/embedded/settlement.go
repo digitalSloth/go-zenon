@@ -52,6 +52,8 @@ type SettlementDomainInfo struct {
 	DomainClass         uint8                  `json:"domainClass"`
 	RuntimeKind         uint8                  `json:"runtimeKind"`
 	StfSpecHash         types.Hash             `json:"stfSpecHash"`
+	GenesisStateRoot    types.Hash             `json:"genesisStateRoot"`
+	RuntimeConfig       []byte                 `json:"runtimeConfig"`
 	InputSource         uint8                  `json:"inputSource"`
 	ExecProfile         uint8                  `json:"execProfile"`
 	ForeignProfile      uint8                  `json:"foreignProfile"`
@@ -533,6 +535,8 @@ func toSettlementDomainInfo(storage db.DB, record *definition.DomainRecord) (*Se
 		DomainClass:         record.DomainClass,
 		RuntimeKind:         record.RuntimeKind,
 		StfSpecHash:         record.StfSpecHash,
+		GenesisStateRoot:    record.GenesisStateRoot,
+		RuntimeConfig:       record.RuntimeConfig,
 		InputSource:         record.InputSource,
 		ExecProfile:         record.ExecProfile,
 		ForeignProfile:      record.ForeignProfile,

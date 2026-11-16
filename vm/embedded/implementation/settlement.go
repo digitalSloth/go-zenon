@@ -150,7 +150,8 @@ type SettlementRegisterDomainParam struct {
 	DomainId            uint32
 	DomainClass         uint8
 	RuntimeKind         uint8
-	StfSpecHash         types.Hash
+	GenesisStateRoot    types.Hash
+	RuntimeConfig       []byte
 	InputSource         uint8
 	ExecProfile         uint8
 	ForeignProfile      uint8
@@ -162,6 +163,36 @@ type SettlementRegisterDomainParam struct {
 	Status              uint8
 	WithdrawalDelay     uint64
 	RuntimeUpgradeDelay uint64
+}
+
+// validateRuntimeConfig decodes b and checks it against the Core bounds.
+// Every failure is constants.ErrForbiddenParam.
+func validateRuntimeConfig(b []byte) error {
+	c, err := definition.DecodeRuntimeConfig(b)
+	if err != nil {
+		return err
+	}
+	if c.MaxCallPayload == 0 ||
+		c.MaxInputGas == 0 ||
+		c.MaxReturnData == 0 ||
+		c.MaxEventsPerExecution == 0 ||
+		c.MaxTopicsPerEvent == 0 ||
+		c.MaxOutboxPerExecution == 0 ||
+		c.MaxChunkedPayload == 0 {
+		return constants.ErrForbiddenParam
+	}
+	if c.MaxCallPayload > constants.MaxOnChainCommitmentSize ||
+		!constants.IsInputGasInBounds(c.MaxInputGas) ||
+		c.MaxReturnData > c.MaxExecutionResult ||
+		!constants.IsRuntimeValueInBounds(c.MaxExecutionResult) ||
+		!constants.IsRuntimeValueInBounds(c.MaxStateValueSize) ||
+		!constants.IsRuntimeValueInBounds(c.MaxEventDataSize) {
+		return constants.ErrForbiddenParam
+	}
+	if c.StorageFees != definition.StorageFeesSettlementQuota && c.StorageFees != definition.StorageFeesRuntime {
+		return constants.ErrForbiddenParam
+	}
+	return nil
 }
 
 type SettlementRegisterDomainMethod struct{ MethodName string }
@@ -185,7 +216,6 @@ func (p *SettlementRegisterDomainMethod) ValidateSendBlock(block *nom.AccountBlo
 		return constants.ErrForbiddenParam
 	}
 	if param.DomainClass != definition.DomainClassExecution ||
-		param.RuntimeKind != definition.RuntimeKindWASM ||
 		param.InputSource != definition.InputSourceL1Native ||
 		param.ExecProfile != definition.ExecProfileAttestation ||
 		param.ForeignProfile != definition.ForeignProfileNone ||
@@ -194,8 +224,14 @@ func (p *SettlementRegisterDomainMethod) ValidateSendBlock(block *nom.AccountBlo
 		param.MinExecutors != 1 {
 		return constants.ErrForbiddenParam
 	}
+	if param.RuntimeKind != definition.RuntimeKindWASM && param.RuntimeKind != definition.RuntimeKindEVM {
+		return constants.ErrForbiddenParam
+	}
 	if len(param.ChainBinding) != 0 || len(param.ProfileConfig) != 0 {
 		return constants.ErrForbiddenParam
+	}
+	if err := validateRuntimeConfig(param.RuntimeConfig); err != nil {
+		return err
 	}
 	if param.Status != definition.DomainStatusActive && param.Status != definition.DomainStatusPaused {
 		return constants.ErrForbiddenParam
@@ -211,7 +247,8 @@ func (p *SettlementRegisterDomainMethod) ValidateSendBlock(block *nom.AccountBlo
 		param.DomainId,
 		param.DomainClass,
 		param.RuntimeKind,
-		param.StfSpecHash,
+		param.GenesisStateRoot,
+		param.RuntimeConfig,
 		param.InputSource,
 		param.ExecProfile,
 		param.ForeignProfile,
@@ -249,22 +286,26 @@ func (p *SettlementRegisterDomainMethod) ReceiveBlock(context vm_context.Account
 		return nil, constants.ErrForbiddenParam
 	}
 
+	candidate := &definition.DomainRecord{
+		DomainRecordKey:  definition.DomainRecordKey{DomainId: param.DomainId},
+		DomainClass:      param.DomainClass,
+		RuntimeKind:      param.RuntimeKind,
+		GenesisStateRoot: param.GenesisStateRoot,
+		RuntimeConfig:    param.RuntimeConfig,
+		InputSource:      param.InputSource,
+		ExecProfile:      param.ExecProfile,
+		ForeignProfile:   param.ForeignProfile,
+		ProfileConfig:    param.ProfileConfig,
+		ChainBinding:     param.ChainBinding,
+		MinExecutors:     param.MinExecutors,
+		ProposerPolicy:   param.ProposerPolicy,
+		FinalityModel:    param.FinalityModel,
+		Status:           param.Status,
+	}
+	candidate.StfSpecHash = candidate.ComputeStfSpecHash()
+
 	if param.DomainId == next {
-		record := &definition.DomainRecord{
-			DomainRecordKey: definition.DomainRecordKey{DomainId: param.DomainId},
-			DomainClass:     param.DomainClass,
-			RuntimeKind:     param.RuntimeKind,
-			StfSpecHash:     param.StfSpecHash,
-			InputSource:     param.InputSource,
-			ExecProfile:     param.ExecProfile,
-			ForeignProfile:  param.ForeignProfile,
-			ProfileConfig:   param.ProfileConfig,
-			ChainBinding:    param.ChainBinding,
-			MinExecutors:    param.MinExecutors,
-			ProposerPolicy:  param.ProposerPolicy,
-			FinalityModel:   param.FinalityModel,
-			Status:          param.Status,
-		}
+		record := candidate
 		config := &definition.DomainConfig{
 			DomainId:            param.DomainId,
 			WithdrawalDelay:     param.WithdrawalDelay,
@@ -287,6 +328,7 @@ func (p *SettlementRegisterDomainMethod) ReceiveBlock(context vm_context.Account
 
 	if param.DomainClass != record.DomainClass ||
 		param.RuntimeKind != record.RuntimeKind ||
+		param.GenesisStateRoot != record.GenesisStateRoot ||
 		param.InputSource != record.InputSource ||
 		param.ExecProfile != record.ExecProfile ||
 		param.ForeignProfile != record.ForeignProfile ||
@@ -301,7 +343,7 @@ func (p *SettlementRegisterDomainMethod) ReceiveBlock(context vm_context.Account
 	}
 
 	executorsChanged := param.MinExecutors != record.MinExecutors
-	specChanged := param.StfSpecHash != record.StfSpecHash
+	specChanged := candidate.StfSpecHash != record.StfSpecHash
 	statusChanged := param.Status != record.Status
 	if !executorsChanged && !specChanged && !statusChanged {
 		return nil, constants.ErrForbiddenParam
@@ -321,7 +363,7 @@ func (p *SettlementRegisterDomainMethod) ReceiveBlock(context vm_context.Account
 		}
 		paramsHash := crypto.Hash(
 			common.Uint32ToBytes(param.DomainId),
-			param.StfSpecHash.Bytes(),
+			candidate.StfSpecHash.Bytes(),
 			[]byte{param.MinExecutors},
 			common.Uint64ToBytes(param.WithdrawalDelay),
 			common.Uint64ToBytes(param.RuntimeUpgradeDelay),
@@ -336,7 +378,8 @@ func (p *SettlementRegisterDomainMethod) ReceiveBlock(context vm_context.Account
 			return nil, nil
 		}
 		record.MinExecutors = param.MinExecutors
-		record.StfSpecHash = param.StfSpecHash
+		record.RuntimeConfig = param.RuntimeConfig
+		record.StfSpecHash = candidate.StfSpecHash
 	}
 
 	common.DealWithErr(record.Save(context.Storage()))
@@ -1353,8 +1396,16 @@ func (p *SettlementDepositMethod) ReceiveBlock(context vm_context.AccountVmConte
 		return nil, err
 	}
 
-	if _, err := getInputDomain(context, param.DomainId); err != nil {
+	record, err := getInputDomain(context, param.DomainId)
+	if err != nil {
 		return nil, err
+	}
+	runtimeConfig, err := definition.DecodeRuntimeConfig(record.RuntimeConfig)
+	if err != nil {
+		return nil, err
+	}
+	if param.PlasmaLimit > runtimeConfig.MaxInputGas {
+		return nil, constants.ErrForbiddenParam
 	}
 
 	storage := context.Storage()
@@ -1534,7 +1585,8 @@ func acceptBatch(storage db.DB, height uint64, activePillars []*definition.Pilla
 		return constants.ErrSettlementSubmitPaused
 	}
 
-	if _, err := definition.GetDomainRecord(storage, entry.DomainId); err == constants.ErrDataNonExistent {
+	record, err := definition.GetDomainRecord(storage, entry.DomainId)
+	if err == constants.ErrDataNonExistent {
 		return constants.ErrForbiddenParam
 	} else if err != nil {
 		return err
@@ -1566,7 +1618,7 @@ func acceptBatch(storage db.DB, height uint64, activePillars []*definition.Pilla
 	if entry.BatchId != cursor.NextBatchId {
 		return constants.ErrForbiddenParam
 	}
-	expectedPreState := types.ZeroHash
+	expectedPreState := record.GenesisStateRoot
 	if cursor.NextBatchId != 0 {
 		previous, err := definition.GetBatchEntry(storage, entry.DomainId, cursor.NextBatchId-1)
 		if err != nil {
@@ -2394,7 +2446,7 @@ func (p *SettlementCallL2Method) ValidateSendBlock(block *nom.AccountBlock) erro
 		return constants.ErrUnpackError
 	}
 
-	if len(param.Payload) > constants.MaxCallPayload || !constants.IsInputGasInBounds(param.PlasmaLimit) {
+	if len(param.Payload) > constants.MaxOnChainCommitmentSize || !constants.IsInputGasInBounds(param.PlasmaLimit) {
 		return constants.ErrForbiddenParam
 	}
 
@@ -2411,8 +2463,16 @@ func (p *SettlementCallL2Method) ReceiveBlock(context vm_context.AccountVmContex
 		return nil, err
 	}
 
-	if _, err := getInputDomain(context, param.DomainId); err != nil {
+	record, err := getInputDomain(context, param.DomainId)
+	if err != nil {
 		return nil, err
+	}
+	runtimeConfig, err := definition.DecodeRuntimeConfig(record.RuntimeConfig)
+	if err != nil {
+		return nil, err
+	}
+	if uint64(len(param.Payload)) > uint64(runtimeConfig.MaxCallPayload) || param.PlasmaLimit > runtimeConfig.MaxInputGas {
+		return nil, constants.ErrForbiddenParam
 	}
 
 	storage := context.Storage()
@@ -2537,8 +2597,16 @@ func (p *SettlementBuyStorageMethod) ReceiveBlock(context vm_context.AccountVmCo
 		return nil, err
 	}
 
-	if _, err := getInputDomain(context, param.DomainId); err != nil {
+	record, err := getInputDomain(context, param.DomainId)
+	if err != nil {
 		return nil, err
+	}
+	runtimeConfig, err := definition.DecodeRuntimeConfig(record.RuntimeConfig)
+	if err != nil {
+		return nil, err
+	}
+	if runtimeConfig.StorageFees == definition.StorageFeesRuntime {
+		return nil, constants.ErrForbiddenParam
 	}
 
 	storage := context.Storage()

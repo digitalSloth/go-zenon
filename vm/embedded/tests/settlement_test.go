@@ -75,7 +75,8 @@ type domainParams struct {
 	DomainId            uint32
 	DomainClass         uint8
 	RuntimeKind         uint8
-	StfSpecHash         types.Hash
+	GenesisStateRoot    types.Hash
+	RuntimeConfig       []byte
 	InputSource         uint8
 	ExecProfile         uint8
 	ForeignProfile      uint8
@@ -89,6 +90,41 @@ type domainParams struct {
 	RuntimeUpgradeDelay uint64
 }
 
+// testnetRuntimeConfig returns the WASM default runtimeConfig.
+func testnetRuntimeConfig() definition.RuntimeConfig {
+	return definition.RuntimeConfig{
+		MaxCallPayload:        constants.MaxCallPayload,
+		MaxInputGas:           constants.MaxInputGas,
+		MaxReturnData:         4096,
+		MaxExecutionResult:    constants.MaxExecutionResult,
+		MaxStateValueSize:     16384,
+		MaxEventsPerExecution: 64,
+		MaxEventDataSize:      1024,
+		MaxTopicsPerEvent:     4,
+		MaxOutboxPerExecution: 32,
+		MaxChunkedPayload:     262144,
+		StorageFees:           definition.StorageFeesSettlementQuota,
+	}
+}
+
+// encodedRuntimeConfig applies mutate to the default runtimeConfig and
+// returns its encoding.
+func encodedRuntimeConfig(mutate func(*definition.RuntimeConfig)) []byte {
+	c := testnetRuntimeConfig()
+	if mutate != nil {
+		mutate(&c)
+	}
+	return c.Encode()
+}
+
+// derivedSpecHash returns the stfSpecHash of record with runtimeConfig
+// replaced by cfg.
+func derivedSpecHash(record *definition.DomainRecord, cfg []byte) types.Hash {
+	candidate := *record
+	candidate.RuntimeConfig = cfg
+	return candidate.ComputeStfSpecHash()
+}
+
 // phase1Domain returns the only domain profile RegisterDomain accepts: active,
 // with both delays at the withdrawal-delay floor.
 func phase1Domain(domainId uint32) domainParams {
@@ -96,6 +132,7 @@ func phase1Domain(domainId uint32) domainParams {
 		DomainId:            domainId,
 		DomainClass:         definition.DomainClassExecution,
 		RuntimeKind:         definition.RuntimeKindWASM,
+		RuntimeConfig:       encodedRuntimeConfig(nil),
 		InputSource:         definition.InputSourceL1Native,
 		ExecProfile:         definition.ExecProfileAttestation,
 		ForeignProfile:      definition.ForeignProfileNone,
@@ -132,7 +169,8 @@ func registerDomainStep(admin types.Address, p domainParams) *nom.AccountBlock {
 		p.DomainId,
 		p.DomainClass,
 		p.RuntimeKind,
-		p.StfSpecHash,
+		p.GenesisStateRoot,
+		p.RuntimeConfig,
 		p.InputSource,
 		p.ExecProfile,
 		p.ForeignProfile,
@@ -294,7 +332,9 @@ func TestSettlement_RegisterDomain_Phase1Profile(t *testing.T) {
 
 	record := domainRecordOf(t, z, 1)
 	if record.DomainClass != definition.DomainClassExecution || record.RuntimeKind != definition.RuntimeKindWASM ||
-		record.StfSpecHash != types.ZeroHash || record.InputSource != definition.InputSourceL1Native ||
+		record.GenesisStateRoot != types.ZeroHash || !bytes.Equal(record.RuntimeConfig, encodedRuntimeConfig(nil)) ||
+		record.StfSpecHash.IsZero() || record.StfSpecHash != record.ComputeStfSpecHash() ||
+		record.InputSource != definition.InputSourceL1Native ||
 		record.ExecProfile != definition.ExecProfileAttestation || record.ForeignProfile != definition.ForeignProfileNone ||
 		len(record.ProfileConfig) != 0 || len(record.ChainBinding) != 0 || record.MinExecutors != 1 ||
 		record.ProposerPolicy != definition.ProposerPolicySingle ||
@@ -335,7 +375,7 @@ func TestSettlement_RegisterDomain_RejectsReservedValues(t *testing.T) {
 		{"foreignProfile 1", func(p *domainParams) { p.ForeignProfile = 1 }},
 		{"foreignProfile 2", func(p *domainParams) { p.ForeignProfile = 2 }},
 		{"foreignProfile 3", func(p *domainParams) { p.ForeignProfile = 3 }},
-		{"runtimeKind 1", func(p *domainParams) { p.RuntimeKind = 1 }},
+		{"runtimeKind 2", func(p *domainParams) { p.RuntimeKind = 2 }},
 		{"finalityModel 1", func(p *domainParams) { p.FinalityModel = 1 }},
 		{"finalityModel 2", func(p *domainParams) { p.FinalityModel = 2 }},
 		{"minExecutors 0", func(p *domainParams) { p.MinExecutors = 0 }},
@@ -384,24 +424,27 @@ func TestSettlement_RegisterDomain_RejectsSkippedIdChangedDelaysAndNoOp(t *testi
 	}
 }
 
-func TestSettlement_RegisterDomain_StatusAppliesWhileSpecChangeIsPending(t *testing.T) {
+func TestSettlement_RegisterDomain_StatusAppliesWhileRuntimeConfigChangeIsPending(t *testing.T) {
 	z := newSettlementZenon(t)
 	savedMin := constants.WithdrawalDelayMin
 	constants.WithdrawalDelayMin = 10
 	t.Cleanup(func() { constants.WithdrawalDelayMin = savedMin })
 	scope := "RegisterDomain/1"
 
-	oldHash := types.ZeroHash
-	newHash := hashFromByteForTest(2)
 	p := phase1Domain(1)
 	settlementCall(t, z, registerDomainStep(g.User5.Address, p), nil)
+	stored := domainRecordOf(t, z, 1)
+	oldCfg := stored.RuntimeConfig
+	oldHash := stored.StfSpecHash
+	newCfg := encodedRuntimeConfig(func(c *definition.RuntimeConfig) { c.MaxInputGas-- })
+	newHash := derivedSpecHash(stored, newCfg)
 
-	// 1. new spec hash with PAUSED: status applies at once, the hash stays pending
-	p.StfSpecHash, p.Status = newHash, definition.DomainStatusPaused
+	// 1. new runtimeConfig with PAUSED: status applies at once, the config stays pending
+	p.RuntimeConfig, p.Status = newCfg, definition.DomainStatusPaused
 	settlementCall(t, z, registerDomainStep(g.User5.Address, p), nil)
 	record := domainRecordOf(t, z, 1)
-	if record.Status != definition.DomainStatusPaused || record.StfSpecHash != oldHash {
-		t.Fatalf("expected PAUSED with old spec hash, got %+v", record)
+	if record.Status != definition.DomainStatusPaused || record.StfSpecHash != oldHash || !bytes.Equal(record.RuntimeConfig, oldCfg) {
+		t.Fatalf("expected PAUSED with old runtimeConfig, got %+v", record)
 	}
 	h := challengeHash(t, z, scope)
 	if h.IsZero() {
@@ -409,7 +452,7 @@ func TestSettlement_RegisterDomain_StatusAppliesWhileSpecChangeIsPending(t *test
 	}
 
 	// 2. status-only flip keeps the pending challenge
-	p.StfSpecHash, p.Status = oldHash, definition.DomainStatusActive
+	p.RuntimeConfig, p.Status = oldCfg, definition.DomainStatusActive
 	settlementCall(t, z, registerDomainStep(g.User5.Address, p), nil)
 	if record := domainRecordOf(t, z, 1); record.Status != definition.DomainStatusActive {
 		t.Fatalf("expected ACTIVE, got %+v", record)
@@ -419,23 +462,23 @@ func TestSettlement_RegisterDomain_StatusAppliesWhileSpecChangeIsPending(t *test
 	}
 
 	// 3. premature completion fails and rolls its status back
-	p.StfSpecHash, p.Status = newHash, definition.DomainStatusPaused
+	p.RuntimeConfig, p.Status = newCfg, definition.DomainStatusPaused
 	settlementCall(t, z, registerDomainStep(g.User5.Address, p), constants.ErrTimeChallengeNotDue)
 	if record := domainRecordOf(t, z, 1); record.Status != definition.DomainStatusActive {
 		t.Fatalf("expected ACTIVE after rolled-back call, got %+v", record)
 	}
 
-	// 4. completion applies the spec hash and its own status
+	// 4. completion applies the runtimeConfig and its own status
 	advanceMomentums(t, z, p.RuntimeUpgradeDelay)
-	p.StfSpecHash, p.Status = newHash, definition.DomainStatusActive
+	p.RuntimeConfig, p.Status = newCfg, definition.DomainStatusActive
 	settlementCall(t, z, registerDomainStep(g.User5.Address, p), nil)
 	record = domainRecordOf(t, z, 1)
-	if record.Status != definition.DomainStatusActive || record.StfSpecHash != newHash {
-		t.Fatalf("expected ACTIVE with new spec hash, got %+v", record)
+	if record.Status != definition.DomainStatusActive || record.StfSpecHash != newHash || !bytes.Equal(record.RuntimeConfig, newCfg) {
+		t.Fatalf("expected ACTIVE with new runtimeConfig, got %+v", record)
 	}
 }
 
-func TestSettlement_RegisterDomain_StfSpecHashBumpUsesRuntimeUpgradeDelay(t *testing.T) {
+func TestSettlement_RegisterDomain_RuntimeConfigChangeUsesRuntimeUpgradeDelay(t *testing.T) {
 	z := newSettlementZenon(t)
 	savedMin := constants.WithdrawalDelayMin
 	constants.WithdrawalDelayMin = 10
@@ -444,11 +487,12 @@ func TestSettlement_RegisterDomain_StfSpecHashBumpUsesRuntimeUpgradeDelay(t *tes
 	p := phase1Domain(1)
 	p.RuntimeUpgradeDelay = 40
 	settlementCall(t, z, registerDomainStep(g.User5.Address, p), nil)
+	stored := domainRecordOf(t, z, 1)
 
-	bumped := hashFromByteForTest(7)
-	p.StfSpecHash = bumped
+	bumped := encodedRuntimeConfig(func(c *definition.RuntimeConfig) { c.MaxInputGas-- })
+	p.RuntimeConfig = bumped
 	settlementCall(t, z, registerDomainStep(g.User5.Address, p), nil)
-	if h := domainRecordOf(t, z, 1).StfSpecHash; h != types.ZeroHash {
+	if h := domainRecordOf(t, z, 1).StfSpecHash; h != stored.StfSpecHash {
 		t.Fatalf("expected old hash while pending, got %v", h)
 	}
 
@@ -457,8 +501,9 @@ func TestSettlement_RegisterDomain_StfSpecHashBumpUsesRuntimeUpgradeDelay(t *tes
 
 	advanceMomentums(t, z, 40)
 	settlementCall(t, z, registerDomainStep(g.User5.Address, p), nil)
-	if h := domainRecordOf(t, z, 1).StfSpecHash; h != bumped {
-		t.Fatalf("expected bumped hash, got %v", h)
+	record := domainRecordOf(t, z, 1)
+	if record.StfSpecHash != derivedSpecHash(stored, bumped) || !bytes.Equal(record.RuntimeConfig, bumped) {
+		t.Fatalf("expected bumped runtimeConfig, got %+v", record)
 	}
 }
 
@@ -1014,25 +1059,27 @@ func TestSettlement_Update_WorkerSkipsBeforeSpork(t *testing.T) {
 	}
 }
 
-func TestSettlement_RegisterDomain_StatusCallWithOtherSpecHashRestartsChallenge(t *testing.T) {
+func TestSettlement_RegisterDomain_StatusCallWithOtherRuntimeConfigRestartsChallenge(t *testing.T) {
 	z := newSettlementZenon(t)
 	scope := "RegisterDomain/1"
 
 	p := phase1Domain(1)
 	settlementCall(t, z, registerDomainStep(g.User5.Address, p), nil)
+	stored := domainRecordOf(t, z, 1)
 
-	p.StfSpecHash = hashFromByteForTest(1)
+	p.RuntimeConfig = encodedRuntimeConfig(func(c *definition.RuntimeConfig) { c.MaxInputGas-- })
 	settlementCall(t, z, registerDomainStep(g.User5.Address, p), nil)
 	h := challengeHash(t, z, scope)
 	if h.IsZero() {
 		t.Fatal("expected a pending challenge")
 	}
 
-	// a status change carrying a spec hash other than the stored one is a
+	// a status change carrying a runtimeConfig other than the stored one is a
 	// different change: it applies its status and replaces the pending challenge
-	p.StfSpecHash, p.Status = hashFromByteForTest(3), definition.DomainStatusPaused
+	p.RuntimeConfig = encodedRuntimeConfig(func(c *definition.RuntimeConfig) { c.MaxInputGas -= 2 })
+	p.Status = definition.DomainStatusPaused
 	settlementCall(t, z, registerDomainStep(g.User5.Address, p), nil)
-	if record := domainRecordOf(t, z, 1); record.Status != definition.DomainStatusPaused || record.StfSpecHash != types.ZeroHash {
+	if record := domainRecordOf(t, z, 1); record.Status != definition.DomainStatusPaused || record.StfSpecHash != stored.StfSpecHash {
 		t.Fatalf("expected PAUSED with the stored spec hash, got %+v", record)
 	}
 	if got := challengeHash(t, z, scope); got.IsZero() || got == h {
@@ -1196,7 +1243,7 @@ func TestSettlement_Deposit_SendValidation(t *testing.T) {
 	z.InsertSendBlock(depositStep(g.User1.Address, types.ZnnTokenStandard, 0, 1, target, 5000), constants.ErrInvalidTokenOrAmount, mock.SkipVmChanges)
 	z.InsertNewMomentum()
 
-	z.InsertSendBlock(depositStep(g.User1.Address, types.ZnnTokenStandard, 1, 1, target, constants.MaxInputGas+1), constants.ErrForbiddenParam, mock.SkipVmChanges)
+	z.InsertSendBlock(depositStep(g.User1.Address, types.ZnnTokenStandard, 1, 1, target, math.MaxInt64), constants.ErrForbiddenParam, mock.SkipVmChanges)
 	z.InsertNewMomentum()
 }
 
@@ -2407,8 +2454,8 @@ func TestSettlement_CallL2_SendValidation(t *testing.T) {
 	user := g.User1.Address
 	target := types.Hash{0x07}
 
-	settlementRejectedAtSend(z, callL2Step(user, types.ZnnTokenStandard, 0, 1, target, 5000, make([]byte, constants.MaxCallPayload+1)))
-	settlementRejectedAtSend(z, callL2Step(user, types.ZnnTokenStandard, 0, 1, target, constants.MaxInputGas+1, nil))
+	settlementRejectedAtSend(z, callL2Step(user, types.ZnnTokenStandard, 0, 1, target, 5000, make([]byte, constants.MaxOnChainCommitmentSize+1)))
+	settlementRejectedAtSend(z, callL2Step(user, types.ZnnTokenStandard, 0, 1, target, math.MaxInt64, nil))
 	expectCounter(t, z, 0)
 
 	exact := z.InsertSendBlock(callL2Step(user, types.ZnnTokenStandard, 0, 1, target, 0, make([]byte, constants.MaxCallPayload)), nil, mock.SkipVmChanges)
@@ -2750,4 +2797,171 @@ func TestSettlement_GetProofVerifiesOrdinalEntry(t *testing.T) {
 	if ok, _ := trie.VerifyProofByPath(m.StateRoot, trie.Path(types.NewHash(rawKey)), tampered, resp.Proof); ok {
 		t.Fatalf("proof verifies a tampered value")
 	}
+}
+
+// ============================================================================
+// Domain record v2: runtimeConfig and genesisStateRoot
+// ============================================================================
+
+func TestSettlement_RegisterDomain_RejectsRuntimeConfigOutOfBounds(t *testing.T) {
+	z := newSettlementZenon(t)
+	cfg := func(mutate func(*definition.RuntimeConfig)) []byte { return encodedRuntimeConfig(mutate) }
+	withBytes := func(b []byte) func(*domainParams) {
+		return func(p *domainParams) { p.RuntimeConfig = b }
+	}
+	withConfig := func(mutate func(*definition.RuntimeConfig)) func(*domainParams) {
+		return withBytes(cfg(mutate))
+	}
+	good := cfg(nil)
+	badVersion := func(v byte) []byte {
+		b := append([]byte{}, good...)
+		b[1] = v
+		return b
+	}
+
+	cases := []struct {
+		name   string
+		mutate func(*domainParams)
+	}{
+		{"empty runtimeConfig", withBytes([]byte{})},
+		{"39 bytes", withBytes(good[:39])},
+		{"41 bytes", withBytes(append(append([]byte{}, good...), 0))},
+		{"version 0", withBytes(badVersion(0))},
+		{"version 2", withBytes(badVersion(2))},
+		{"maxCallPayload 0", withConfig(func(c *definition.RuntimeConfig) { c.MaxCallPayload = 0 })},
+		{"maxInputGas 0", withConfig(func(c *definition.RuntimeConfig) { c.MaxInputGas = 0 })},
+		{"maxReturnData 0", withConfig(func(c *definition.RuntimeConfig) { c.MaxReturnData = 0 })},
+		// also trips maxReturnData <= maxExecutionResult
+		{"maxExecutionResult 0", withConfig(func(c *definition.RuntimeConfig) { c.MaxExecutionResult = 0 })},
+		{"maxStateValueSize 0", withConfig(func(c *definition.RuntimeConfig) { c.MaxStateValueSize = 0 })},
+		{"maxEventsPerExecution 0", withConfig(func(c *definition.RuntimeConfig) { c.MaxEventsPerExecution = 0 })},
+		{"maxEventDataSize 0", withConfig(func(c *definition.RuntimeConfig) { c.MaxEventDataSize = 0 })},
+		{"maxTopicsPerEvent 0", withConfig(func(c *definition.RuntimeConfig) { c.MaxTopicsPerEvent = 0 })},
+		{"maxOutboxPerExecution 0", withConfig(func(c *definition.RuntimeConfig) { c.MaxOutboxPerExecution = 0 })},
+		{"maxChunkedPayload 0", withConfig(func(c *definition.RuntimeConfig) { c.MaxChunkedPayload = 0 })},
+		{"maxCallPayload above on-chain commitment size", withConfig(func(c *definition.RuntimeConfig) {
+			c.MaxCallPayload = constants.MaxOnChainCommitmentSize + 1
+		})},
+		{"maxInputGas 2^63-1", withConfig(func(c *definition.RuntimeConfig) { c.MaxInputGas = math.MaxInt64 })},
+		{"maxReturnData above maxExecutionResult", withConfig(func(c *definition.RuntimeConfig) {
+			c.MaxReturnData = c.MaxExecutionResult + 1
+		})},
+		{"maxExecutionResult above ceiling", withConfig(func(c *definition.RuntimeConfig) {
+			c.MaxExecutionResult = constants.MaxRuntimeValueCeiling + 1
+		})},
+		{"maxStateValueSize above ceiling", withConfig(func(c *definition.RuntimeConfig) {
+			c.MaxStateValueSize = constants.MaxRuntimeValueCeiling + 1
+		})},
+		{"maxEventDataSize above ceiling", withConfig(func(c *definition.RuntimeConfig) {
+			c.MaxEventDataSize = constants.MaxRuntimeValueCeiling + 1
+		})},
+		{"storageFees 2", withConfig(func(c *definition.RuntimeConfig) { c.StorageFees = 2 })},
+		{"runtimeKind 2", func(p *domainParams) { p.RuntimeKind = 2 }},
+	}
+	for _, c := range cases {
+		p := phase1Domain(1)
+		c.mutate(&p)
+		settlementRejectedAtSend(z, registerDomainStep(g.User5.Address, p))
+	}
+
+	accepted := []struct {
+		name   string
+		mutate func(*definition.RuntimeConfig)
+	}{
+		{"maxInputGas 2^63-2", func(c *definition.RuntimeConfig) { c.MaxInputGas = math.MaxInt64 - 1 }},
+		{"maxCallPayload at on-chain commitment size", func(c *definition.RuntimeConfig) { c.MaxCallPayload = constants.MaxOnChainCommitmentSize }},
+		{"maxReturnData equals maxExecutionResult", func(c *definition.RuntimeConfig) { c.MaxReturnData = c.MaxExecutionResult }},
+		{"byte-size fields at ceiling", func(c *definition.RuntimeConfig) {
+			c.MaxExecutionResult = constants.MaxRuntimeValueCeiling
+			c.MaxStateValueSize = constants.MaxRuntimeValueCeiling
+			c.MaxEventDataSize = constants.MaxRuntimeValueCeiling
+		}},
+		{"storageFees runtime", func(c *definition.RuntimeConfig) { c.StorageFees = definition.StorageFeesRuntime }},
+	}
+	for i, c := range accepted {
+		id := uint32(i + 1)
+		p := phase1Domain(id)
+		p.RuntimeConfig = cfg(c.mutate)
+		settlementCall(t, z, registerDomainStep(g.User5.Address, p), nil)
+		if got := domainRecordOf(t, z, id); !bytes.Equal(got.RuntimeConfig, p.RuntimeConfig) {
+			t.Fatalf("%s: runtimeConfig not stored", c.name)
+		}
+	}
+}
+
+func TestSettlement_RegisterDomain_EVMWithGenesisRoot(t *testing.T) {
+	z := newSettlementZenon(t)
+	root := hashFromByteForTest(5)
+
+	p := phase1Domain(1)
+	p.RuntimeKind = definition.RuntimeKindEVM
+	p.GenesisStateRoot = root
+	settlementCall(t, z, registerDomainStep(g.User5.Address, p), nil)
+
+	record := domainRecordOf(t, z, 1)
+	if record.RuntimeKind != definition.RuntimeKindEVM || record.GenesisStateRoot != root {
+		t.Fatalf("expected EVM record with genesis root, got %+v", record)
+	}
+
+	changed := p
+	changed.GenesisStateRoot = hashFromByteForTest(6)
+	settlementCall(t, z, registerDomainStep(g.User5.Address, changed), constants.ErrForbiddenParam)
+	if h := challengeHash(t, z, "RegisterDomain/1"); !h.IsZero() {
+		t.Fatalf("expected no pending challenge, got %v", h)
+	}
+	if got := domainRecordOf(t, z, 1); got.GenesisStateRoot != root {
+		t.Fatalf("expected genesis root kept, got %v", got.GenesisStateRoot)
+	}
+}
+
+func TestSettlement_InputAdmission_DomainBounds(t *testing.T) {
+	z := newSettlementZenon(t)
+	constants.MinSoftDelay = 10
+	registerDomains(t, z, 1)
+	narrow := phase1Domain(2)
+	narrow.RuntimeConfig = encodedRuntimeConfig(func(c *definition.RuntimeConfig) {
+		c.MaxCallPayload = 100
+		c.MaxInputGas = 1000
+	})
+	settlementCall(t, z, registerDomainStep(g.User5.Address, narrow), nil)
+	user := g.User1.Address
+	target := types.Hash{0x07}
+	start := balanceOf(t, z, user, types.ZnnTokenStandard)
+
+	// domain 2 rejects at receive, writes nothing and refunds the value
+	settlementCall(t, z, callL2Step(user, types.ZnnTokenStandard, 0, 2, target, 5000, make([]byte, 101)), constants.ErrForbiddenParam)
+	settlementCall(t, z, callL2Step(user, types.ZnnTokenStandard, 0, 2, target, 1001, nil), constants.ErrForbiddenParam)
+	settlementCall(t, z, depositStep(user, types.ZnnTokenStandard, 100, 2, target, 1001), constants.ErrForbiddenParam)
+	autoreceive(t, z, user)
+	z.ExpectBalance(user, types.ZnnTokenStandard, start)
+	expectCounter(t, z, 0)
+
+	// domain 2 admits the exact limits
+	settlementCall(t, z, callL2Step(user, types.ZnnTokenStandard, 0, 2, target, 1000, make([]byte, 100)), nil)
+	expectCounter(t, z, 1)
+
+	// domain 1 admits what domain 2 rejects, and rejects above its own limits
+	settlementCall(t, z, callL2Step(user, types.ZnnTokenStandard, 0, 1, target, 5000, make([]byte, 101)), nil)
+	settlementCall(t, z, callL2Step(user, types.ZnnTokenStandard, 0, 1, target, 1001, nil), nil)
+	expectCounter(t, z, 3)
+	settlementCall(t, z, callL2Step(user, types.ZnnTokenStandard, 0, 1, target, 5000, make([]byte, constants.MaxCallPayload+1)), constants.ErrForbiddenParam)
+	settlementCall(t, z, callL2Step(user, types.ZnnTokenStandard, 0, 1, target, constants.MaxInputGas+1, nil), constants.ErrForbiddenParam)
+	expectCounter(t, z, 3)
+}
+
+func TestSettlement_BuyStorage_RejectsRuntimeStorageFees(t *testing.T) {
+	z := newSettlementZenon(t)
+	constants.MinSoftDelay = 10
+	p := phase1Domain(deployDomain)
+	p.RuntimeConfig = encodedRuntimeConfig(func(c *definition.RuntimeConfig) { c.StorageFees = definition.StorageFeesRuntime })
+	settlementCall(t, z, registerDomainStep(g.User5.Address, p), nil)
+	setBytecodePrice(t, z, 3)
+	user := g.User1.Address
+	start := balanceOf(t, z, user, types.ZnnTokenStandard)
+
+	settlementCall(t, z, buyStorageStep(user, deployDomain, types.Hash{0x77}, 50, types.ZnnTokenStandard, 50), constants.ErrForbiddenParam)
+	autoreceive(t, z, user)
+	z.ExpectBalance(user, types.ZnnTokenStandard, start)
+	expectCounter(t, z, 0)
+	expectFeesCollected(t, z, 0)
 }

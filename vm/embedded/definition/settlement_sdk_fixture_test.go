@@ -31,6 +31,11 @@ func TestDumpSettlementSdkFixture(t *testing.T) {
 	big2 := big.NewInt(42)
 	bytesA := []byte{0x01, 0x02, 0x03, 0xff}
 	bytesB := []byte{}
+	runtimeConfigA := (&RuntimeConfig{
+		MaxCallPayload: 8192, MaxInputGas: 100_000_000, MaxReturnData: 4096, MaxExecutionResult: 32768,
+		MaxStateValueSize: 16384, MaxEventsPerExecution: 64, MaxEventDataSize: 1024, MaxTopicsPerEvent: 4,
+		MaxOutboxPerExecution: 32, MaxChunkedPayload: 262144, StorageFees: StorageFeesSettlementQuota,
+	}).Encode()
 
 	type call struct {
 		Method string        `json:"method"`
@@ -43,7 +48,7 @@ func TestDumpSettlementSdkFixture(t *testing.T) {
 		{Method: "ReleaseWithdrawals", Args: []interface{}{uint32(7)}},
 		{Method: "RegisterExecutor", Args: []interface{}{"pillar-one", addr}},
 		{Method: "SetPeripheryConfig", Args: []interface{}{big1, big2}},
-		{Method: "RegisterDomain", Args: []interface{}{uint32(3), uint8(0), uint8(0), hashA, uint8(0), uint8(2), uint8(0), bytesA, bytesB, uint8(2), uint8(0), uint8(2), uint8(0), uint64(100800), uint64(201600)}},
+		{Method: "RegisterDomain", Args: []interface{}{uint32(3), uint8(0), uint8(0), hashA, runtimeConfigA, uint8(0), uint8(2), uint8(0), bytesA, bytesB, uint8(2), uint8(0), uint8(2), uint8(0), uint64(100800), uint64(201600)}},
 		{Method: "SetDomainConfig", Args: []interface{}{uint32(3), uint64(100800), uint64(201600)}},
 		{Method: "SetAssetConfig", Args: []interface{}{uint32(3), hashB, big1}},
 		{Method: "SetApprovedDAModes", Args: []interface{}{uint32(3), []byte{0}}},
@@ -67,10 +72,15 @@ func TestDumpSettlementSdkFixture(t *testing.T) {
 		calls[i].Data = hex.EncodeToString(data)
 	}
 
+	registerDomainSpecHash := (&DomainRecord{
+		RuntimeKind: 0, GenesisStateRoot: hashA, RuntimeConfig: runtimeConfigA,
+		DomainClass: 0, InputSource: 0, ExecProfile: 2, ForeignProfile: 0,
+		ProfileConfig: bytesA, ChainBinding: bytesB,
+	}).ComputeStfSpecHash()
 	hashHex := func(parts ...[]byte) string { return hex.EncodeToString(crypto.Hash(parts...)) }
 	paramsHashes := map[string]string{
 		"RegisterDomain": hashHex(
-			common.Uint32ToBytes(3), hashA.Bytes(), []byte{2},
+			common.Uint32ToBytes(3), registerDomainSpecHash.Bytes(), []byte{2},
 			common.Uint64ToBytes(100800), common.Uint64ToBytes(201600)),
 		"SetDomainConfig": hashHex(
 			common.Uint32ToBytes(3), common.Uint64ToBytes(100800), common.Uint64ToBytes(201600)),

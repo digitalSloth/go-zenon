@@ -2,6 +2,7 @@ package tests
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math/big"
@@ -107,6 +108,8 @@ func TestSettlementRpc_Domains(t *testing.T) {
 			"domainClass": %d,
 			"runtimeKind": %d,
 			"stfSpecHash": %q,
+			"genesisStateRoot": %q,
+			"runtimeConfig": %q,
 			"inputSource": %d,
 			"execProfile": %d,
 			"foreignProfile": %d,
@@ -123,7 +126,8 @@ func TestSettlementRpc_Domains(t *testing.T) {
 			"inputCursor": {"consumedInputCount": 0, "nextBatchId": 0, "recordsSweptThrough": 0, "sweptInputCount": 0},
 			"receivedInputCount": 0,
 			"escapeHatch": %s
-		}`, id, definition.DomainClassExecution, definition.RuntimeKindWASM, types.ZeroHash.String(),
+		}`, id, definition.DomainClassExecution, definition.RuntimeKindWASM,
+			domainRecordOf(t, z, id).StfSpecHash.String(), types.ZeroHash.String(), base64.StdEncoding.EncodeToString(encodedRuntimeConfig(nil)),
 			definition.InputSourceL1Native, definition.ExecProfileAttestation, definition.ForeignProfileNone,
 			definition.ProposerPolicySingle, definition.FinalityModelDelay, definition.DomainStatusActive,
 			constants.WithdrawalDelayMin, constants.WithdrawalDelayMin, modes, submitPaused, escapeHatch)
@@ -426,7 +430,7 @@ func TestSettlementRpc_TimeChallenges(t *testing.T) {
 	// 1. RegisterExecutor and RegisterDomain challenges
 	settlementCall(t, z, registerExecutorStep(g.User5.Address, g.Pillar1Name, g.User1.Address), nil)
 	spec := phase1Domain(1)
-	spec.StfSpecHash = hashFromByteForTest(1)
+	spec.RuntimeConfig = encodedRuntimeConfig(func(c *definition.RuntimeConfig) { c.MaxInputGas-- })
 	settlementCall(t, z, registerDomainStep(g.User5.Address, spec), nil)
 
 	// 2. SetAssetConfig challenge, started last so the apply height
