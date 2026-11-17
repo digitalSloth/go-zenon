@@ -369,6 +369,7 @@ func TestSettlement_RegisterDomain_RejectsReservedValues(t *testing.T) {
 		{"inputSource 2", func(p *domainParams) { p.InputSource = 2 }},
 		{"proposerPolicy 1", func(p *domainParams) { p.ProposerPolicy = 1 }},
 		{"proposerPolicy 2", func(p *domainParams) { p.ProposerPolicy = 2 }},
+		{"proposerPolicy 4", func(p *domainParams) { p.ProposerPolicy = 4 }},
 		{"domainClass 1", func(p *domainParams) { p.DomainClass = 1 }},
 		{"domainClass 2", func(p *domainParams) { p.DomainClass = 2 }},
 		{"execProfile 1", func(p *domainParams) { p.ExecProfile = 1 }},
