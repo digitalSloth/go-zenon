@@ -90,6 +90,7 @@ func TestFeeEpochOf(t *testing.T) {
 
 func TestAccrueBatchFees_AddsFeeAndQueuesEpoch(t *testing.T) {
 	storage := feeTestStorage()
+	seedCollected(t, storage, 1000)
 	entry := &definition.BatchEntry{
 		FirstInputSeq:     0,
 		LastInputSeq:      1_000_000,
@@ -102,6 +103,7 @@ func TestAccrueBatchFees_AddsFeeAndQueuesEpoch(t *testing.T) {
 	pending, err := definition.GetPendingFee(storage, 3, "pillar-a")
 	common.FailIfErr(t, err)
 	expectBig(t, "pending", pending.Amount, 42)
+	expectAccrued(t, storage, 42)
 
 	queued, err := definition.GetFeeEpoch(storage, 3)
 	common.FailIfErr(t, err)
@@ -112,6 +114,7 @@ func TestAccrueBatchFees_AddsFeeAndQueuesEpoch(t *testing.T) {
 
 func TestAccrueBatchFees_AccumulatesAndKeepsHighestFinality(t *testing.T) {
 	storage := feeTestStorage()
+	seedCollected(t, storage, 1000)
 	base := 2 * feeEpochLen
 	first := &definition.BatchEntry{ExecutorPillar: "pillar-a", SubmittedAtHeight: base + 1, FinalizeAtHeight: base + 100}
 	second := &definition.BatchEntry{ExecutorPillar: "pillar-a", SubmittedAtHeight: base + 2, FinalizeAtHeight: base + 60}
@@ -127,6 +130,7 @@ func TestAccrueBatchFees_AccumulatesAndKeepsHighestFinality(t *testing.T) {
 	b, err := definition.GetPendingFee(storage, 2, "pillar-b")
 	common.FailIfErr(t, err)
 	expectBig(t, "pillar-b", b.Amount, 7)
+	expectAccrued(t, storage, 22)
 
 	queued, err := definition.GetFeeEpoch(storage, 2)
 	common.FailIfErr(t, err)
@@ -156,6 +160,60 @@ func TestAccrueBatchFees_ZeroFeeBatchQueuesEpoch(t *testing.T) {
 	if len(pending) != 0 {
 		t.Fatalf("expected no pending record for a zero-fee batch, got %d", len(pending))
 	}
+	expectAccrued(t, storage, 0)
+}
+
+func expectAccrued(t *testing.T, storage db.DB, want int64) {
+	t.Helper()
+	counters, err := definition.GetFeeCounters(storage)
+	common.FailIfErr(t, err)
+	expectBig(t, "TotalFeesAccrued", counters.TotalFeesAccrued, want)
+}
+
+func TestAccrueBatchFees_CapsAtUnaccruedCollectedFees(t *testing.T) {
+	storage := feeTestStorage()
+	seedCollected(t, storage, 100)
+	base := 3 * feeEpochLen
+	finality := base + 10
+	entry := func(pillar string, height uint64) *definition.BatchEntry {
+		return &definition.BatchEntry{ExecutorPillar: pillar, SubmittedAtHeight: height, FinalizeAtHeight: finality}
+	}
+	common.FailIfErr(t, accrueBatchFees(storage, entry("pillar-a", base+1), big.NewInt(60)))
+	common.FailIfErr(t, accrueBatchFees(storage, entry("pillar-b", base+2), big.NewInt(50)))
+	common.FailIfErr(t, accrueBatchFees(storage, entry("pillar-a", base+3), big.NewInt(5)))
+
+	a, err := definition.GetPendingFee(storage, 3, "pillar-a")
+	common.FailIfErr(t, err)
+	expectBig(t, "pillar-a", a.Amount, 60)
+	b, err := definition.GetPendingFee(storage, 3, "pillar-b")
+	common.FailIfErr(t, err)
+	expectBig(t, "pillar-b", b.Amount, 40)
+	expectAccrued(t, storage, 100)
+
+	burn, err := settleNextFeeEpoch(storage, 4*feeEpochLen, feeTestPillars())
+	common.FailIfErr(t, err)
+	if burn == nil {
+		t.Fatal("expected epoch 3 to settle")
+	}
+	counters, err := definition.GetFeeCounters(storage)
+	common.FailIfErr(t, err)
+	expectBig(t, "burned", counters.TotalFeesBurned, 30)
+	expectBig(t, "credited", counters.TotalFeesCredited, 70)
+	left, err := definition.GetPendingFeesForEpoch(storage, 3)
+	common.FailIfErr(t, err)
+	if len(left) != 0 {
+		t.Fatalf("expected no pending record for epoch 3, got %d", len(left))
+	}
+	if _, err := definition.GetFeeEpochQueueHead(storage); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected an empty queue, got %v", err)
+	}
+
+	seedCollected(t, storage, 130)
+	common.FailIfErr(t, accrueBatchFees(storage, entry("pillar-a", 4*feeEpochLen+1), big.NewInt(50)))
+	p, err := definition.GetPendingFee(storage, 4, "pillar-a")
+	common.FailIfErr(t, err)
+	expectBig(t, "pending (4, pillar-a)", p.Amount, 30)
+	expectAccrued(t, storage, 130)
 }
 
 func TestSettleNextFeeEpoch_NothingQueued(t *testing.T) {
@@ -1195,11 +1253,24 @@ func TestChargePayloadFee_ExactFeeIsCollected(t *testing.T) {
 // SubmitBatch
 // ============================================================================
 
-const (
-	conformanceCommitmentHex         = "00010001000100010001000100020001000100000001000000000000006400000000000000000000000000000005010101010101010101010101010101010101010101010101010101010101010102020202020202020202020202020202020202020202020202020202020202020303030303030303030303030303030303030303030303030303030303030303040404040404040404040404040404040404040404040404040404040404040405050505050505050505050505050505050505050505050505050505050505050606060606060606060606060606060606060606060606060606060606060606070707070707070707070707070707070707070707070707070707070707070700eeee0000000000000000000000000000000000000000000000003039000000020000000000000000000000000000000000000000000004066318c6318c6318c6000000000000000000000000000000000000000000000000000000000000000a00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000014e66318c6318c6318c60000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000200000000"
-	conformanceCommitmentTrailingHex = conformanceCommitmentHex + "00"
-	conformanceCommitmentProofHex    = "00010001000100010001000100020001000100000001000000000000006400000000000000000000000000000005010101010101010101010101010101010101010101010101010101010101010102020202020202020202020202020202020202020202020202020202020202020303030303030303030303030303030303030303030303030303030303030303040404040404040404040404040404040404040404040404040404040404040405050505050505050505050505050505050505050505050505050505050505050606060606060606060606060606060606060606060606060606060606060606070707070707070707070707070707070707070707070707070707070707070700eeee0000000000000000000000000000000000000000000000003039000000020000000000000000000000000000000000000000000004066318c6318c6318c6000000000000000000000000000000000000000000000000000000000000000a00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000014e66318c6318c6318c6000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000020000000001ab"
-)
+// phase1CommitmentHex is the Phase 1 (protocol_version 1) commitment vector, which Settlement rejects.
+const phase1CommitmentHex = "00010001000100010001000100020001000100000001000000000000006400000000000000000000000000000005010101010101010101010101010101010101010101010101010101010101010102020202020202020202020202020202020202020202020202020202020202020303030303030303030303030303030303030303030303030303030303030303040404040404040404040404040404040404040404040404040404040404040405050505050505050505050505050505050505050505050505050505050505050606060606060606060606060606060606060606060606060606060606060606070707070707070707070707070707070707070707070707070707070707070700eeee0000000000000000000000000000000000000000000000003039000000020000000000000000000000000000000000000000000004066318c6318c6318c6000000000000000000000000000000000000000000000000000000000000000a00000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000000000000000014e66318c6318c6318c60000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000200000000"
+
+// conformanceCommitmentV2Hex is a protocol_version 2 commitment carrying
+// the Phase 1 commitment vector's values without inputRoot and
+// eventRoot, and a feeTotal of 300.
+var conformanceCommitmentV2Hex = "0002" + "0001" + "0001" + // protocol, outbox, damode versions
+	"00000001" + // domainId
+	"0000000000000064" + // batchId
+	"0000000000000000" + "0000000000000005" + // firstInputSeq, lastInputSeq
+	strings.Repeat("01", 32) + strings.Repeat("02", 32) + // preStateRoot, postStateRoot
+	strings.Repeat("04", 32) + strings.Repeat("06", 32) + strings.Repeat("07", 32) + // receiptRoot, outboxRoot, DAHash
+	"00" + // DAMode
+	"eeee" + strings.Repeat("00", 18) + // executorId
+	"0000000000003039" + // submittedAtHeight
+	conformanceAssetFlowHex +
+	strings.Repeat("00", 30) + "012c" + // feeTotal
+	"00000000" // proofData, zero length
 
 func mustHex(t *testing.T, s string) []byte {
 	t.Helper()
@@ -1208,31 +1279,22 @@ func mustHex(t *testing.T, s string) []byte {
 	return b
 }
 
-// pinnedVersions returns the commitment bytes with the version block set
-// to the pinned values.
-func pinnedVersions(t *testing.T, s string) []byte {
-	b := mustHex(t, s)
-	b[12], b[13] = 0, 1
-	return b
-}
-
-func TestDecodeBatchCommitment_RejectsUnpinnedReceiptVersion(t *testing.T) {
-	_, _, _, err := decodeBatchCommitment(mustHex(t, conformanceCommitmentHex))
-	expectErr(t, "receipt version 2", err, constants.ErrForbiddenParam)
-}
-
-func TestDecodeBatchCommitment_DecodesFields(t *testing.T) {
-	entry, executor, height, err := decodeBatchCommitment(pinnedVersions(t, conformanceCommitmentHex))
+func TestDecodeBatchCommitment_DecodesV2Vector(t *testing.T) {
+	b := mustHex(t, conformanceCommitmentV2Hex)
+	if len(b) != 455 {
+		t.Fatalf("vector length %d want 455", len(b))
+	}
+	entry, executor, height, err := decodeBatchCommitment(b)
 	common.FailIfErr(t, err)
 
 	if entry.DomainId != 1 || entry.BatchId != 100 || entry.FirstInputSeq != 0 || entry.LastInputSeq != 5 {
 		t.Fatalf("unexpected key or bounds %+v", entry)
 	}
-	if entry.ProtocolVersion != 1 || entry.DaMode != 0 {
+	if entry.ProtocolVersion != 2 || entry.DaMode != 0 {
 		t.Fatalf("unexpected version %d or mode %d", entry.ProtocolVersion, entry.DaMode)
 	}
-	for i, h := range []types.Hash{entry.PreStateRoot, entry.PostStateRoot, entry.InputRoot, entry.ReceiptRoot, entry.EventRoot, entry.OutboxRoot, entry.DaHash} {
-		if h != testHash(byte(i+1)) {
+	for i, h := range []types.Hash{entry.PreStateRoot, entry.PostStateRoot, entry.ReceiptRoot, entry.OutboxRoot, entry.DaHash} {
+		if want := testHash([]byte{1, 2, 4, 6, 7}[i]); h != want {
 			t.Fatalf("hash %d: got %v", i, h)
 		}
 	}
@@ -1241,38 +1303,64 @@ func TestDecodeBatchCommitment_DecodesFields(t *testing.T) {
 	if executor != wantExecutor || height != 12345 {
 		t.Fatalf("unexpected executor %v or height %d", executor, height)
 	}
-	if len(entry.AssetFlowSummary) != 4+2*assetFlowEntrySize || len(entry.ProofData) != 0 || entry.ProofData == nil {
-		t.Fatalf("unexpected summary length %d or proofData %v", len(entry.AssetFlowSummary), entry.ProofData)
+	if !bytes.Equal(entry.AssetFlowSummary, mustHex(t, conformanceAssetFlowHex)) {
+		t.Fatalf("unexpected summary %x", entry.AssetFlowSummary)
+	}
+	expectBig(t, "feeTotal", entry.FeeTotal, 300)
+	if len(entry.ProofData) != 0 || entry.ProofData == nil {
+		t.Fatalf("unexpected proofData %v", entry.ProofData)
+	}
+
+	for i := 419; i < 451; i++ {
+		b[i] = 0xff
+	}
+	entry, _, _, err = decodeBatchCommitment(b)
+	common.FailIfErr(t, err)
+	if entry.FeeTotal.Cmp(common.BigP256m1) != 0 {
+		t.Fatalf("feeTotal %v want 2^256-1", entry.FeeTotal)
 	}
 }
 
-func TestDecodeBatchCommitment_RejectsEachUnpinnedVersion(t *testing.T) {
-	for i := 0; i < 9; i++ {
-		b := pinnedVersions(t, conformanceCommitmentHex)
-		b[2*i], b[2*i+1] = 0, 2
+func TestDecodeBatchCommitment_RejectsVersions(t *testing.T) {
+	for _, c := range []struct {
+		offset int
+		value  uint16
+	}{{0, 0}, {0, 1}, {0, 3}, {2, 0}, {2, 2}, {4, 0}, {4, 2}} {
+		b := mustHex(t, conformanceCommitmentV2Hex)
+		binary.BigEndian.PutUint16(b[c.offset:], c.value)
 		_, _, _, err := decodeBatchCommitment(b)
-		expectErr(t, "version field "+string(rune('0'+i)), err, constants.ErrForbiddenParam)
+		expectErr(t, fmt.Sprintf("u16 %d at offset %d", c.value, c.offset), err, constants.ErrForbiddenParam)
 	}
+	_, _, _, err := decodeBatchCommitment(mustHex(t, phase1CommitmentHex))
+	expectErr(t, "phase 1 layout", err, constants.ErrForbiddenParam)
+	_, _, _, err = decodeBatchCommitment([]byte{0x00})
+	expectErr(t, "one byte", err, constants.ErrForbiddenParam)
 }
 
 func TestDecodeBatchCommitment_RejectsMalformed(t *testing.T) {
-	valid := pinnedVersions(t, conformanceCommitmentHex)
-	tooManyAssets := append([]byte{}, valid...)
-	tooManyAssets[299], tooManyAssets[300], tooManyAssets[301], tooManyAssets[302] = 0, 0, 0, 17
+	valid := mustHex(t, conformanceCommitmentV2Hex)
+	withProof := func(tail string) []byte { return append(append([]byte{}, valid[:451]...), mustHex(t, tail)...) }
+	withCount := func(n byte) []byte {
+		b := append([]byte{}, valid...)
+		b[223], b[224], b[225], b[226] = 0, 0, 0, n
+		return b
+	}
 
 	for _, c := range []struct {
 		name string
 		data []byte
 		want error
 	}{
-		{"non-empty proofData", pinnedVersions(t, conformanceCommitmentProofHex), constants.ErrForbiddenParam},
-		{"trailing byte", pinnedVersions(t, conformanceCommitmentTrailingHex), constants.ErrForbiddenParam},
-		{"17 bytes", valid[:17], constants.ErrForbiddenParam},
-		{"18 bytes", valid[:18], constants.ErrForbiddenParam},
-		{"298 bytes", valid[:298], constants.ErrForbiddenParam},
-		{"302 bytes", valid[:302], constants.ErrForbiddenParam},
+		{"non-empty proofData", withProof("00000001ab"), constants.ErrForbiddenParam},
+		{"declared proofData without bytes", withProof("00000001"), constants.ErrForbiddenParam},
+		{"trailing byte", append(append([]byte{}, valid...), 0), constants.ErrForbiddenParam},
+		{"5 bytes", valid[:5], constants.ErrForbiddenParam},
+		{"6 bytes", valid[:6], constants.ErrForbiddenParam},
+		{"226 bytes", valid[:226], constants.ErrForbiddenParam},
+		{"262 bytes", valid[:262], constants.ErrForbiddenParam},
 		{"missing last byte", valid[:len(valid)-1], constants.ErrForbiddenParam},
-		{"17 assets", tooManyAssets, constants.ErrSettlementInvalidAssetFlow},
+		{"17 assets", withCount(17), constants.ErrSettlementInvalidAssetFlow},
+		{"3 assets run past the end", withCount(3), constants.ErrSettlementInvalidAssetFlow},
 	} {
 		_, _, _, err := decodeBatchCommitment(c.data)
 		expectErr(t, c.name, err, c.want)
@@ -1292,12 +1380,13 @@ type batchSpec struct {
 	outbox        types.Hash
 	wireHeight    uint64
 	proofDataSize uint32
+	feeTotal      *big.Int // nil is zero
 }
 
 func encodeCommitment(s batchSpec) []byte {
 	var out []byte
-	for i := 0; i < 9; i++ {
-		out = binary.BigEndian.AppendUint16(out, 1)
+	for _, v := range []uint16{2, 1, 1} {
+		out = binary.BigEndian.AppendUint16(out, v)
 	}
 	out = binary.BigEndian.AppendUint32(out, s.domain)
 	out = binary.BigEndian.AppendUint64(out, s.batchId)
@@ -1305,11 +1394,11 @@ func encodeCommitment(s batchSpec) []byte {
 	out = binary.BigEndian.AppendUint64(out, s.last)
 	out = append(out, s.pre[:]...)
 	out = append(out, s.post[:]...)
-	for i := 0; i < 5; i++ {
-		h := testHash(byte(0x30 + i))
-		if i == 3 && s.outbox != types.ZeroHash {
-			h = s.outbox
-		}
+	outbox := testHash(0x33)
+	if s.outbox != types.ZeroHash {
+		outbox = s.outbox
+	}
+	for _, h := range []types.Hash{testHash(0x31), outbox, testHash(0x34)} {
 		out = append(out, h.Bytes()...)
 	}
 	out = append(out, s.daMode)
@@ -1320,6 +1409,7 @@ func encodeCommitment(s batchSpec) []byte {
 		summary = flowSummary()
 	}
 	out = append(out, summary...)
+	out = append(out, common.BigIntToBytes(s.feeTotal)...)
 	return binary.BigEndian.AppendUint32(out, s.proofDataSize)
 }
 
@@ -1345,6 +1435,10 @@ func TestSubmitBatchValidateSendBlock(t *testing.T) {
 	withHeight := good
 	withHeight.wireHeight = 7
 	expectErr(t, "wire height", method.ValidateSendBlock(submitBlock(t, method, executor, encodeCommitment(withHeight))), constants.ErrForbiddenParam)
+
+	oldVersion := encodeCommitment(good)
+	oldVersion[1] = 1
+	expectErr(t, "protocol_version 1", method.ValidateSendBlock(submitBlock(t, method, executor, oldVersion)), constants.ErrForbiddenParam)
 
 	paid := submitBlock(t, method, executor, encodeCommitment(good))
 	paid.Amount = big.NewInt(1)
@@ -1574,6 +1668,37 @@ func TestAcceptBatch_RefundRelayBoundedByClaimedCredit(t *testing.T) {
 	expectErr(t, "refund above the claimed credit", err, constants.ErrSettlementWithdrawalCapExceeded)
 }
 
+func TestAcceptBatch_AccruesCappedFeeTotal(t *testing.T) {
+	storage := batchStorage(t)
+	admitN(t, storage, batchDomain, 3, 0)
+	seedCollected(t, storage, 10)
+
+	for _, c := range []struct {
+		batchId uint64
+		pre     types.Hash
+		post    types.Hash
+		fee     *big.Int
+		pending int64
+	}{
+		{0, types.ZeroHash, rootOf(0x51), big.NewInt(7), 7},
+		{1, rootOf(0x51), rootOf(0x52), big.NewInt(5), 10},
+		{2, rootOf(0x52), types.ZeroHash, common.BigP256m1, 10},
+	} {
+		common.FailIfErr(t, submitBatch(t, storage, submitHeight0, batchSpec{
+			domain: batchDomain, batchId: c.batchId, first: c.batchId, last: c.batchId, pre: c.pre, post: c.post, feeTotal: c.fee,
+		}))
+		entry, err := definition.GetBatchEntry(storage, batchDomain, c.batchId)
+		common.FailIfErr(t, err)
+		if entry.FeeTotal.Cmp(c.fee) != 0 {
+			t.Fatalf("batch %d: stored feeTotal %v want %v", c.batchId, entry.FeeTotal, c.fee)
+		}
+		pending, err := definition.GetPendingFee(storage, feeEpochOf(submitHeight0), "pillar-a")
+		common.FailIfErr(t, err)
+		expectBig(t, fmt.Sprintf("pending after batch %d", c.batchId), pending.Amount, c.pending)
+	}
+	expectAccrued(t, storage, 10)
+}
+
 func TestAcceptBatch_InterleavedDomains(t *testing.T) {
 	storage := batchStorage(t)
 	for _, domain := range []uint32{batchDomain, otherDomain, batchDomain, otherDomain, batchDomain} {
@@ -1590,13 +1715,14 @@ func TestAcceptBatch_InterleavedDomains(t *testing.T) {
 func TestAcceptBatch_RejectsAndWritesNothing(t *testing.T) {
 	setup := func() db.DB {
 		storage := batchStorage(t)
+		seedCollected(t, storage, 10)
 		admitN(t, storage, batchDomain, 2, 3)
 		admitN(t, storage, otherDomain, 1, 0)
 		common.FailIfErr(t, submitBatch(t, storage, submitHeight0, batchSpec{domain: batchDomain, first: 0, last: 0, post: rootOf(0x51)}))
 		return storage
 	}
 	// the domain-1 batch starts at global index 1, since index 0 is consumed.
-	valid := batchSpec{domain: batchDomain, batchId: 1, first: 1, last: 1, pre: rootOf(0x51)}
+	valid := batchSpec{domain: batchDomain, batchId: 1, first: 1, last: 1, pre: rootOf(0x51), feeTotal: big.NewInt(4)}
 	with := func(f func(*batchSpec)) batchSpec { s := valid; f(&s); return s }
 
 	for _, c := range []struct {
@@ -1631,6 +1757,7 @@ func TestAcceptBatch_RejectsAndWritesNothing(t *testing.T) {
 		if len(pending) != 0 {
 			t.Fatalf("%s: expected no pending fee record, got %d", c.name, len(pending))
 		}
+		expectAccrued(t, storage, 0)
 		for _, in := range []struct {
 			domain  uint32
 			ordinal uint64

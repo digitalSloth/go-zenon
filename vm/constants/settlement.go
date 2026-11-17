@@ -21,17 +21,11 @@ const (
 	FeeBurnShare             = 30 // percent of each settled fee burned
 )
 
-// Phase-1 batch commitment version fields, in wire order.
+// Batch commitment version fields, in wire order.
 const (
-	SettlementProtocolVersion        uint16 = 1
-	SettlementRuntimeProfileVersion  uint16 = 1
-	SettlementMeteringVersion        uint16 = 1
-	SettlementSerializationVersion   uint16 = 1
-	SettlementStateDiffVersion       uint16 = 1
-	SettlementExecutionResultVersion uint16 = 1
-	SettlementReceiptVersion         uint16 = 1
-	SettlementOutboxVersion          uint16 = 1
-	SettlementDAModeVersion          uint16 = 1
+	SettlementProtocolVersion uint16 = 2
+	SettlementOutboxVersion   uint16 = 1
+	SettlementDAModeVersion   uint16 = 1 // of DAMode 0, the only DAMode
 )
 
 // Hard bounds on Settlement's configurable parameters and input budgets.

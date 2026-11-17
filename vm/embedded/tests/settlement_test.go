@@ -2074,12 +2074,12 @@ func TestSettlement_ChunkedInput_ChunkSendsExhaustPlasma(t *testing.T) {
 // SubmitBatch
 // ============================================================================
 
-// batchCommitment encodes a commitment with every version field 1, the
-// wire height 0 and the given asset flow summary.
+// batchCommitment encodes a protocol_version 2 commitment with a zero
+// feeTotal, the wire height 0 and the given asset flow summary.
 func batchCommitment(domainId uint32, batchId, first, last uint64, pre, post types.Hash, executor types.Address, summary []byte) []byte {
 	var out []byte
-	for i := 0; i < 9; i++ {
-		out = binary.BigEndian.AppendUint16(out, 1)
+	for _, v := range []uint16{2, 1, 1} {
+		out = binary.BigEndian.AppendUint16(out, v)
 	}
 	out = binary.BigEndian.AppendUint32(out, domainId)
 	out = binary.BigEndian.AppendUint64(out, batchId)
@@ -2087,13 +2087,14 @@ func batchCommitment(domainId uint32, batchId, first, last uint64, pre, post typ
 	out = binary.BigEndian.AppendUint64(out, last)
 	out = append(out, pre.Bytes()...)
 	out = append(out, post.Bytes()...)
-	for i := 0; i < 5; i++ {
-		out = append(out, hashFromByteForTest(byte(0x30+i)).Bytes()...)
+	for _, b := range []byte{0x31, 0x33, 0x34} {
+		out = append(out, hashFromByteForTest(b).Bytes()...)
 	}
 	out = append(out, 0)
 	out = append(out, executor.Bytes()...)
 	out = binary.BigEndian.AppendUint64(out, 0)
 	out = append(out, summary...)
+	out = append(out, make([]byte, 32)...)
 	return binary.BigEndian.AppendUint32(out, 0)
 }
 
@@ -2150,6 +2151,12 @@ func TestSettlement_SubmitBatch_AcceptanceAndChaining(t *testing.T) {
 	common.FailIfErr(t, err)
 	if head.Value != chain {
 		t.Fatalf("head %s want %s", head.Value, chain)
+	}
+	oldVersion := batchCommitment(1, 0, 0, 1, types.ZeroHash, pre1, g.User1.Address, znnDepositSummary(105))
+	oldVersion[1] = 1
+	settlementRejectedAtSend(z, submitBatchStep(g.User1.Address, oldVersion))
+	if cursor, err := definition.GetInputSequenceCursor(settlementStorage(t, z), 1); err != nil || cursor.NextBatchId != 0 {
+		t.Fatalf("expected NextBatchId 0 after a protocol_version 1 submission, got %+v (%v)", cursor, err)
 	}
 	settlementCall(t, z, submitBatchStep(g.User1.Address, batchCommitment(1, 0, 0, 1, types.ZeroHash, pre1, g.User1.Address, znnDepositSummary(105))), nil)
 	for ordinal := uint64(0); ordinal < 2; ordinal++ {
@@ -2299,7 +2306,7 @@ func newWithdrawalZenon(t *testing.T) *withdrawalSetup {
 	}
 	root, proofs := outboxTree(leaves)
 	commitment := batchCommitment(1, 0, 0, 1, types.ZeroHash, hashFromByteForTest(0x51), g.User1.Address, withdrawalFlowSummary(150, 140))
-	copy(commitment[206:238], root.Bytes())
+	copy(commitment[130:162], root.Bytes())
 	settlementCall(t, z, submitBatchStep(g.User1.Address, commitment), nil)
 	return &withdrawalSetup{z: z, leaves: leaves, proofs: proofs}
 }

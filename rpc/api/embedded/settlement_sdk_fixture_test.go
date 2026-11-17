@@ -36,10 +36,10 @@ func TestDumpSettlementSdkRpcFixture(t *testing.T) {
 		ApprovedDAModes: []int{0},
 	}
 	batch := &SettlementBatch{
-		DomainId: 3, BatchId: 1, ProtocolVersion: 1, FirstInputSeq: 4, LastInputSeq: 9,
-		PreStateRoot: h(3), PostStateRoot: h(4), InputRoot: h(5), ReceiptRoot: h(6), EventRoot: h(7),
+		DomainId: 3, BatchId: 1, ProtocolVersion: 2, FirstInputSeq: 4, LastInputSeq: 9,
+		PreStateRoot: h(3), PostStateRoot: h(4), ReceiptRoot: h(6),
 		OutboxRoot: h(8), DaHash: h(9), DaMode: 0, ExecutorPillar: "pillar-one",
-		SubmittedAtHeight: 1000, FinalizeAtHeight: 2000, AssetFlowSummary: []byte{0, 0, 0, 0},
+		SubmittedAtHeight: 1000, FinalizeAtHeight: 2000, AssetFlowSummary: []byte{0, 0, 0, 0}, FeeTotal: "300",
 		ProofData: []byte{}, State: 0, IsFinalized: true,
 	}
 	record := &SettlementChunkedInputRecord{
