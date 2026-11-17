@@ -852,8 +852,8 @@ func registerExecutorStep(admin types.Address, pillarName string, executor types
 	return settlementStep(admin, definition.SettlementRegisterExecutorMethodName, pillarName, executor)
 }
 
-func setPeripheryConfigStep(admin types.Address, bytecode, state *big.Int) *nom.AccountBlock {
-	return settlementStep(admin, definition.SettlementSetPeripheryConfigMethodName, bytecode, state)
+func setPeripheryConfigStep(admin types.Address, payload, state *big.Int) *nom.AccountBlock {
+	return settlementStep(admin, definition.SettlementSetPeripheryConfigMethodName, payload, state)
 }
 
 func TestSettlement_RegisterExecutor_AdminGateAndUnknownPillar(t *testing.T) {
@@ -916,8 +916,8 @@ func TestSettlement_RegisterExecutor_SamePillarNewAddressReplacesAddress(t *test
 
 func TestSettlement_SetPeripheryConfig_BoundsAndAdminGate(t *testing.T) {
 	z := newSettlementZenon(t)
-	floor := constants.ZnnPerByteOfBytecodeFloor
-	ceiling := constants.ZnnPerByteOfBytecodeCeiling
+	floor := constants.ZnnPerByteOfPayloadFloor
+	ceiling := constants.ZnnPerByteOfPayloadCeiling
 	ok := big.NewInt(5)
 
 	settlementRejectedAtSend(z, setPeripheryConfigStep(g.User5.Address, new(big.Int).Sub(floor, big.NewInt(1)), ok))
@@ -931,19 +931,19 @@ func TestSettlement_SetPeripheryConfig_BoundsAndAdminGate(t *testing.T) {
 func TestSettlement_SetPeripheryConfig_TimeChallenge(t *testing.T) {
 	z := newSettlementZenon(t)
 	constants.MinSoftDelay = 10
-	bytecode, state := big.NewInt(5), big.NewInt(9)
+	payload, state := big.NewInt(5), big.NewInt(9)
 
-	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, bytecode, state), nil)
+	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, payload, state), nil)
 	if _, err := definition.GetPeripheryConfig(settlementStorage(t, z)); err != constants.ErrDataNonExistent {
 		t.Fatalf("expected no config while pending, got err %v", err)
 	}
-	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, bytecode, state), constants.ErrTimeChallengeNotDue)
+	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, payload, state), constants.ErrTimeChallengeNotDue)
 
 	advanceMomentums(t, z, constants.MinSoftDelay)
-	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, bytecode, state), nil)
+	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, payload, state), nil)
 	config, err := definition.GetPeripheryConfig(settlementStorage(t, z))
 	common.FailIfErr(t, err)
-	if config.ZnnPerByteOfBytecode.Cmp(bytecode) != 0 || config.ZnnPerByteOfState.Cmp(state) != 0 {
+	if config.ZnnPerByteOfPayload.Cmp(payload) != 0 || config.ZnnPerByteOfState.Cmp(state) != 0 {
 		t.Fatalf("expected the new config, got %+v", config)
 	}
 }
@@ -1393,13 +1393,13 @@ func TestSettlement_Deposit_IgnoresPauseScopes(t *testing.T) {
 }
 
 // ============================================================================
-// Chunked contract deployment
+// Chunked input
 // ============================================================================
 
-const deployDomain = uint32(1)
+const chunkedDomain = uint32(1)
 
-// deployPayload returns n deterministic bytes.
-func deployPayload(n int) []byte {
+// chunkedPayload returns n deterministic bytes.
+func chunkedPayload(n int) []byte {
 	out := make([]byte, n)
 	for i := range out {
 		out[i] = byte(i*7 + 3)
@@ -1407,86 +1407,103 @@ func deployPayload(n int) []byte {
 	return out
 }
 
-func deployChunkCount(totalSize uint64) uint32 {
-	return uint32((totalSize + constants.MaxDeployChunkData - 1) / constants.MaxDeployChunkData)
+func chunkCountOf(totalSize uint64) uint32 {
+	return uint32((totalSize + constants.MaxChunkData - 1) / constants.MaxChunkData)
 }
 
-func deployStartStep(from types.Address, domainId uint32, codeHash types.Hash, totalSize uint64, chunkCount uint32, metadata []byte) *nom.AccountBlock {
-	return settlementStep(from, definition.SettlementDeployContractStartMethodName,
-		domainId, codeHash, types.NewHash(metadata), totalSize, chunkCount, metadata)
+func chunkedStartStep(from types.Address, domainId uint32, target types.Hash, plasmaLimit uint64, payloadHash types.Hash, totalSize uint64, chunkCount uint32) *nom.AccountBlock {
+	return settlementStep(from, definition.SettlementChunkedInputStartMethodName,
+		domainId, target, plasmaLimit, payloadHash, totalSize, chunkCount)
 }
 
-func deployChunkStep(from types.Address, domainId uint32, codeHash types.Hash, index uint32, data []byte) *nom.AccountBlock {
-	return settlementStep(from, definition.SettlementDeployContractChunkMethodName,
-		domainId, codeHash, index, types.NewHash(data), data)
+func chunkedChunkStep(from types.Address, domainId uint32, payloadHash types.Hash, index uint32, data []byte) *nom.AccountBlock {
+	return settlementStep(from, definition.SettlementChunkedInputChunkMethodName,
+		domainId, payloadHash, index, types.NewHash(data), data)
 }
 
-func deployFinalizeStep(from types.Address, domainId uint32, codeHash types.Hash, zts types.ZenonTokenStandard, amount int64) *nom.AccountBlock {
-	block := settlementStep(from, definition.SettlementDeployContractFinalizeMethodName, domainId, codeHash)
+func chunkedFinalizeStep(from types.Address, domainId uint32, payloadHash types.Hash, zts types.ZenonTokenStandard, amount int64) *nom.AccountBlock {
+	block := settlementStep(from, definition.SettlementChunkedInputFinalizeMethodName, domainId, payloadHash)
 	block.TokenStandard = zts
 	block.Amount = big.NewInt(amount)
 	return block
 }
 
-// startDeploy runs an accepted DeployContractStart for a payload of
-// totalSize bytes.
-func startDeploy(t *testing.T, z mock.MockZenon, from types.Address, codeHash types.Hash, totalSize uint64) {
+// startChunked runs an accepted ChunkedInputStart for a payload of
+// totalSize bytes, with target {0x07} and plasma limit 5000.
+func startChunked(t *testing.T, z mock.MockZenon, from types.Address, payloadHash types.Hash, totalSize uint64) {
 	t.Helper()
-	settlementCall(t, z, deployStartStep(from, deployDomain, codeHash, totalSize, deployChunkCount(totalSize), nil), nil)
+	settlementCall(t, z, chunkedStartStep(from, chunkedDomain, types.Hash{0x07}, 5000, payloadHash, totalSize, chunkCountOf(totalSize)), nil)
 }
 
-// sendChunks runs accepted DeployContractChunk calls for the listed
+// completeChunked starts a chunked input of 100 bytes and sends its
+// chunk.
+func completeChunked(t *testing.T, z mock.MockZenon, from types.Address, payloadHash types.Hash) {
+	t.Helper()
+	startChunked(t, z, from, payloadHash, 100)
+	sendChunks(t, z, from, payloadHash, chunkedPayload(100), 0)
+}
+
+// sendChunks runs accepted ChunkedInputChunk calls for the listed
 // indices of payload, in the listed order.
-func sendChunks(t *testing.T, z mock.MockZenon, from types.Address, codeHash types.Hash, payload []byte, order ...uint32) {
+func sendChunks(t *testing.T, z mock.MockZenon, from types.Address, payloadHash types.Hash, payload []byte, order ...uint32) {
 	t.Helper()
 	for _, i := range order {
-		settlementCall(t, z, deployChunkStep(from, deployDomain, codeHash, i, deployChunkData(payload, i)), nil)
+		settlementCall(t, z, chunkedChunkStep(from, chunkedDomain, payloadHash, i, chunkData(payload, i)), nil)
 	}
 }
 
-func deployChunkData(payload []byte, index uint32) []byte {
-	start := int(index) * constants.MaxDeployChunkData
-	end := start + constants.MaxDeployChunkData
+func chunkData(payload []byte, index uint32) []byte {
+	start := int(index) * constants.MaxChunkData
+	end := start + constants.MaxChunkData
 	if end > len(payload) {
 		end = len(payload)
 	}
 	return payload[start:end]
 }
 
-func deployRecordOf(t *testing.T, z mock.MockZenon, deployer types.Address, codeHash types.Hash) (*definition.DeployRecord, error) {
+func chunkedRecordOf(t *testing.T, z mock.MockZenon, caller types.Address, payloadHash types.Hash) (*definition.ChunkedInputRecord, error) {
 	t.Helper()
-	return definition.GetDeployRecord(settlementStorage(t, z), deployDomain, deployer, codeHash)
+	return definition.GetChunkedInputRecord(settlementStorage(t, z), chunkedDomain, caller, payloadHash)
 }
 
-func expectDeployRecord(t *testing.T, z mock.MockZenon, deployer types.Address, codeHash types.Hash) *definition.DeployRecord {
+func expectChunkedRecord(t *testing.T, z mock.MockZenon, caller types.Address, payloadHash types.Hash) *definition.ChunkedInputRecord {
 	t.Helper()
-	record, err := deployRecordOf(t, z, deployer, codeHash)
+	record, err := chunkedRecordOf(t, z, caller, payloadHash)
 	if err != nil {
-		t.Fatalf("expected a deploy record, got %v", err)
+		t.Fatalf("expected a chunked-input record, got %v", err)
 	}
 	return record
 }
 
-func expectNoDeployRecord(t *testing.T, z mock.MockZenon, deployer types.Address, codeHash types.Hash) {
+func expectNoChunkedRecord(t *testing.T, z mock.MockZenon, caller types.Address, payloadHash types.Hash) {
 	t.Helper()
-	if _, err := deployRecordOf(t, z, deployer, codeHash); err != constants.ErrDataNonExistent {
-		t.Fatalf("expected no deploy record, got %v", err)
+	if _, err := chunkedRecordOf(t, z, caller, payloadHash); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no chunked-input record, got %v", err)
 	}
 }
 
-func deployChunkOf(t *testing.T, z mock.MockZenon, deployer types.Address, codeHash types.Hash, startHeight uint64, index uint32) (*definition.DeployChunk, error) {
+// expectNoChunkedRecordIn checks that domainId holds no record for the
+// key.
+func expectNoChunkedRecordIn(t *testing.T, z mock.MockZenon, domainId uint32, caller types.Address, payloadHash types.Hash) {
 	t.Helper()
-	key := definition.DeployChunkKey{
-		DeployRecordKey: definition.DeployRecordKey{DomainId: deployDomain, Deployer: deployer, CodeHash: codeHash},
-		StartHeight:     startHeight,
-		ChunkIndex:      index,
+	if _, err := definition.GetChunkedInputRecord(settlementStorage(t, z), domainId, caller, payloadHash); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no chunked-input record in domain %d, got %v", domainId, err)
 	}
-	return definition.GetDeployChunk(settlementStorage(t, z), key)
 }
 
-func expectDeployChunk(t *testing.T, z mock.MockZenon, deployer types.Address, codeHash types.Hash, startHeight uint64, index uint32, want types.Hash) {
+func chunkEntryOf(t *testing.T, z mock.MockZenon, caller types.Address, payloadHash types.Hash, startHeight uint64, index uint32) (*definition.ChunkedInputChunk, error) {
 	t.Helper()
-	chunk, err := deployChunkOf(t, z, deployer, codeHash, startHeight, index)
+	key := definition.ChunkedInputChunkKey{
+		ChunkedInputRecordKey: definition.ChunkedInputRecordKey{DomainId: chunkedDomain, Caller: caller, PayloadHash: payloadHash},
+		StartHeight:           startHeight,
+		ChunkIndex:            index,
+	}
+	return definition.GetChunkedInputChunk(settlementStorage(t, z), key)
+}
+
+func expectChunkEntry(t *testing.T, z mock.MockZenon, caller types.Address, payloadHash types.Hash, startHeight uint64, index uint32, want types.Hash) {
+	t.Helper()
+	chunk, err := chunkEntryOf(t, z, caller, payloadHash, startHeight, index)
 	if err != nil {
 		t.Fatalf("expected chunk entry %d at start height %d, got %v", index, startHeight, err)
 	}
@@ -1495,16 +1512,16 @@ func expectDeployChunk(t *testing.T, z mock.MockZenon, deployer types.Address, c
 	}
 }
 
-func expectNoDeployChunk(t *testing.T, z mock.MockZenon, deployer types.Address, codeHash types.Hash, startHeight uint64, index uint32) {
+func expectNoChunkEntry(t *testing.T, z mock.MockZenon, caller types.Address, payloadHash types.Hash, startHeight uint64, index uint32) {
 	t.Helper()
-	if _, err := deployChunkOf(t, z, deployer, codeHash, startHeight, index); err != constants.ErrDataNonExistent {
+	if _, err := chunkEntryOf(t, z, caller, payloadHash, startHeight, index); err != constants.ErrDataNonExistent {
 		t.Fatalf("expected no chunk entry %d at start height %d, got %v", index, startHeight, err)
 	}
 }
 
 func expectStartQueue(t *testing.T, z mock.MockZenon, head, tail uint64) {
 	t.Helper()
-	meta, err := definition.GetDeployStartQueueMeta(settlementStorage(t, z))
+	meta, err := definition.GetChunkedInputStartQueueMeta(settlementStorage(t, z))
 	common.FailIfErr(t, err)
 	if meta.Head != head || meta.Tail != tail {
 		t.Fatalf("expected start queue head %d tail %d, got head %d tail %d", head, tail, meta.Head, meta.Tail)
@@ -1532,9 +1549,9 @@ func expectFeesCollected(t *testing.T, z mock.MockZenon, want int64) {
 	}
 }
 
-// setBytecodePrice stores a Periphery config through both calls of its
+// setPayloadPrice stores a Periphery config through both calls of its
 // time challenge.
-func setBytecodePrice(t *testing.T, z mock.MockZenon, price int64) {
+func setPayloadPrice(t *testing.T, z mock.MockZenon, price int64) {
 	t.Helper()
 	constants.MinSoftDelay = 10
 	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, big.NewInt(price), big.NewInt(1)), nil)
@@ -1542,228 +1559,248 @@ func setBytecodePrice(t *testing.T, z mock.MockZenon, price int64) {
 	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, big.NewInt(price), big.NewInt(1)), nil)
 }
 
-// newDeployZenon starts a settlement chain with domain 1 registered and
-// a bytecode price of 3 ZNN base units per byte.
-func newDeployZenon(t *testing.T) mock.MockZenon {
+// newChunkedZenon starts a settlement chain with domain 1 registered and
+// a payload price of 3 ZNN base units per byte.
+func newChunkedZenon(t *testing.T) mock.MockZenon {
 	z := newSettlementZenon(t)
 	constants.MinSoftDelay = 10
-	registerDomains(t, z, deployDomain)
-	setBytecodePrice(t, z, 3)
+	registerDomains(t, z, chunkedDomain)
+	setPayloadPrice(t, z, 3)
 	return z
 }
 
-var deployCodeHash = types.Hash{0xC0, 0xDE}
+var chunkedPayloadHash = types.Hash{0xC0, 0xDE}
 
-func TestSettlement_Deploy_MultiChunkFlow(t *testing.T) {
-	z := newDeployZenon(t)
+func TestSettlement_ChunkedInput_MultiChunkFlow(t *testing.T) {
+	z := newChunkedZenon(t)
 	user := g.User1.Address
-	total := uint64(constants.MaxDeployChunkData + 100)
-	payload := deployPayload(int(total))
+	total := uint64(constants.MaxChunkData + 100)
+	payload := chunkedPayload(int(total))
 	fee := int64(total) * 3
 	znnAsset := assetIdFor(types.ZnnTokenStandard)
 	startBalance := balanceOf(t, z, user, types.ZnnTokenStandard)
 
-	startDeploy(t, z, user, deployCodeHash, total)
-	record := expectDeployRecord(t, z, user, deployCodeHash)
-	if record.TotalSize != total || record.ChunkCount != 2 || record.ReceivedCount != 0 {
+	startChunked(t, z, user, chunkedPayloadHash, total)
+	record := expectChunkedRecord(t, z, user, chunkedPayloadHash)
+	if record.TotalSize != total || record.ChunkCount != 2 || record.ReceivedCount != 0 ||
+		record.TargetContract != (types.Hash{0x07}) || record.PlasmaLimit != 5000 {
 		t.Fatalf("unexpected record %+v", record)
 	}
-	sendChunks(t, z, user, deployCodeHash, payload, 1, 0)
-	record = expectDeployRecord(t, z, user, deployCodeHash)
+	sendChunks(t, z, user, chunkedPayloadHash, payload, 1, 0)
+	record = expectChunkedRecord(t, z, user, chunkedPayloadHash)
 	if record.ReceivedCount != 2 {
 		t.Fatalf("expected ReceivedCount 2, got %d", record.ReceivedCount)
 	}
 	for i := uint32(0); i < 2; i++ {
-		expectDeployChunk(t, z, user, deployCodeHash, record.StartHeight, i, types.NewHash(deployChunkData(payload, i)))
+		expectChunkEntry(t, z, user, chunkedPayloadHash, record.StartHeight, i, types.NewHash(chunkData(payload, i)))
 	}
-	expectCounter(t, z, 3)
+	expectCounter(t, z, 0)
 
-	settlementCall(t, z, deployFinalizeStep(user, deployDomain, deployCodeHash, types.ZnnTokenStandard, fee), nil)
-	expectNoDeployRecord(t, z, user, deployCodeHash)
-	expectNoDeployChunk(t, z, user, deployCodeHash, record.StartHeight, 0)
-	expectNoDeployChunk(t, z, user, deployCodeHash, record.StartHeight, 1)
-	expectCounter(t, z, 4)
-	assigned, err := definition.GetAssignedIndexRecord(settlementStorage(t, z), deployDomain, 3)
-	common.FailIfErr(t, err)
-	if assigned.Fee == nil || assigned.Fee.Cmp(big.NewInt(fee)) != 0 {
-		t.Fatalf("expected assigned record fee %d, got %v", fee, assigned.Fee)
-	}
+	settlementCall(t, z, chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, fee), nil)
+	expectNoChunkedRecord(t, z, user, chunkedPayloadHash)
+	expectNoChunkEntry(t, z, user, chunkedPayloadHash, record.StartHeight, 0)
+	expectNoChunkEntry(t, z, user, chunkedPayloadHash, record.StartHeight, 1)
+	expectCounter(t, z, 1)
+	expectAssignedInput(t, z, chunkedDomain, 0, types.ZeroHash, 0, fee)
 	expectFeesCollected(t, z, fee)
 	z.ExpectBalance(user, types.ZnnTokenStandard, startBalance-fee)
-	counters, err := definition.GetConservationCounters(settlementStorage(t, z), deployDomain, znnAsset)
+	counters, err := definition.GetConservationCounters(settlementStorage(t, z), chunkedDomain, znnAsset)
 	common.FailIfErr(t, err)
 	if counters.TotalDeposited.Sign() != 0 || counters.PendingWithdrawalReserve.Sign() != 0 || counters.TotalReleased.Sign() != 0 {
 		t.Fatalf("expected untouched conservation counters, got %+v", counters)
 	}
-	cumulative, err := definition.GetCumulativeDepositTotal(settlementStorage(t, z), deployDomain, znnAsset)
+	cumulative, err := definition.GetCumulativeDepositTotal(settlementStorage(t, z), chunkedDomain, znnAsset)
 	common.FailIfErr(t, err)
 	if cumulative.CumulativeDeposited.Sign() != 0 {
 		t.Fatalf("expected untouched cumulative total, got %v", cumulative.CumulativeDeposited)
 	}
 
 	// a consumed record frees its key
-	settlementCall(t, z, deployFinalizeStep(user, deployDomain, deployCodeHash, types.ZnnTokenStandard, fee), constants.ErrDataNonExistent)
-	startDeploy(t, z, user, deployCodeHash, total)
-	expectDeployRecord(t, z, user, deployCodeHash)
+	settlementCall(t, z, chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, fee), constants.ErrDataNonExistent)
+	startChunked(t, z, user, chunkedPayloadHash, total)
+	expectChunkedRecord(t, z, user, chunkedPayloadHash)
 }
 
-func TestSettlement_Deploy_SingleChunkExactSize(t *testing.T) {
-	z := newDeployZenon(t)
+func TestSettlement_ChunkedInput_SingleChunkFlow(t *testing.T) {
+	z := newChunkedZenon(t)
 	user := g.User1.Address
-	payload := deployPayload(100)
+	payload := chunkedPayload(100)
 
-	startDeploy(t, z, user, deployCodeHash, 100)
-	sendChunks(t, z, user, deployCodeHash, payload, 0)
-	settlementCall(t, z, deployFinalizeStep(user, deployDomain, deployCodeHash, types.ZnnTokenStandard, 300), nil)
-	expectNoDeployRecord(t, z, user, deployCodeHash)
+	startChunked(t, z, user, chunkedPayloadHash, 100)
+	sendChunks(t, z, user, chunkedPayloadHash, payload, 0)
+	settlementCall(t, z, chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, 300), nil)
+	expectNoChunkedRecord(t, z, user, chunkedPayloadHash)
+	expectCounter(t, z, 1)
+	expectAssignedInput(t, z, chunkedDomain, 0, types.ZeroHash, 0, 300)
 	expectFeesCollected(t, z, 300)
 }
 
-func TestSettlement_Deploy_FullMultipleOfChunkSize(t *testing.T) {
-	z := newDeployZenon(t)
+func TestSettlement_ChunkedInput_FullMultipleOfChunkSize(t *testing.T) {
+	z := newChunkedZenon(t)
 	user := g.User1.Address
-	total := uint64(2 * constants.MaxDeployChunkData)
-	payload := deployPayload(int(total))
+	total := uint64(2 * constants.MaxChunkData)
+	payload := chunkedPayload(int(total))
 
-	startDeploy(t, z, user, deployCodeHash, total)
-	sendChunks(t, z, user, deployCodeHash, payload, 0, 1)
-	settlementCall(t, z, deployFinalizeStep(user, deployDomain, deployCodeHash, types.ZnnTokenStandard, int64(total)*3), nil)
-	expectNoDeployRecord(t, z, user, deployCodeHash)
+	startChunked(t, z, user, chunkedPayloadHash, total)
+	sendChunks(t, z, user, chunkedPayloadHash, payload, 0, 1)
+	settlementCall(t, z, chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, int64(total)*3), nil)
+	expectNoChunkedRecord(t, z, user, chunkedPayloadHash)
 }
 
-func TestSettlement_Deploy_MaxCodeSize(t *testing.T) {
-	z := newDeployZenon(t)
+func TestSettlement_ChunkedInput_MaxPayloadEighteenChunks(t *testing.T) {
+	z := newChunkedZenon(t)
 	user := g.User1.Address
-	total := uint64(constants.MaxCodeSize)
-	chunks := deployChunkCount(total)
-	if chunks > constants.MaxChunkCount {
-		t.Fatalf("max code size needs %d chunks, above the %d limit", chunks, constants.MaxChunkCount)
+	total := uint64(testnetRuntimeConfig().MaxChunkedPayload)
+	if chunks := chunkCountOf(total); chunks != 18 {
+		t.Fatalf("expected the maximum payload to take 18 chunks, got %d", chunks)
 	}
-	startDeploy(t, z, user, deployCodeHash, total)
-	record := expectDeployRecord(t, z, user, deployCodeHash)
-	if record.ChunkCount != chunks {
-		t.Fatalf("expected %d chunks, got %d", chunks, record.ChunkCount)
+	payload := chunkedPayload(int(total))
+
+	settlementCall(t, z, chunkedStartStep(user, chunkedDomain, types.Hash{0x07}, constants.MaxInputGas, chunkedPayloadHash, total, 18), nil)
+	order := make([]uint32, 18)
+	for i := range order {
+		order[i] = uint32(i)
 	}
+	sendChunks(t, z, user, chunkedPayloadHash, payload, order...)
+	if got := expectChunkedRecord(t, z, user, chunkedPayloadHash).ReceivedCount; got != 18 {
+		t.Fatalf("expected ReceivedCount 18, got %d", got)
+	}
+
+	settlementCall(t, z, chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, int64(total)*3), nil)
+	expectNoChunkedRecord(t, z, user, chunkedPayloadHash)
+	expectCounter(t, z, 1)
+	expectFeesCollected(t, z, int64(total)*3)
 }
 
-func TestSettlement_Deploy_FeeRejections(t *testing.T) {
-	z := newDeployZenon(t)
+func TestSettlement_ChunkedInput_FeeRejections(t *testing.T) {
+	z := newChunkedZenon(t)
 	user := g.User1.Address
 	total := uint64(100)
 	fee := int64(300)
-	payload := deployPayload(int(total))
-	startDeploy(t, z, user, deployCodeHash, total)
-	sendChunks(t, z, user, deployCodeHash, payload, 0)
+	payload := chunkedPayload(int(total))
+	startChunked(t, z, user, chunkedPayloadHash, total)
+	sendChunks(t, z, user, chunkedPayloadHash, payload, 0)
 	startBalance := balanceOf(t, z, user, types.ZnnTokenStandard)
 	startQsr := balanceOf(t, z, user, types.QsrTokenStandard)
-	startHeight := expectDeployRecord(t, z, user, deployCodeHash).StartHeight
+	startHeight := expectChunkedRecord(t, z, user, chunkedPayloadHash).StartHeight
 
 	// send validation
-	z.InsertSendBlock(deployFinalizeStep(user, deployDomain, deployCodeHash, types.ZnnTokenStandard, 0), constants.ErrInvalidTokenOrAmount, mock.SkipVmChanges)
+	z.InsertSendBlock(chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, 0), constants.ErrInvalidTokenOrAmount, mock.SkipVmChanges)
 	z.InsertNewMomentum()
-	z.InsertSendBlock(deployFinalizeStep(user, deployDomain, deployCodeHash, types.QsrTokenStandard, fee), constants.ErrInvalidTokenOrAmount, mock.SkipVmChanges)
+	z.InsertSendBlock(chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.QsrTokenStandard, fee), constants.ErrInvalidTokenOrAmount, mock.SkipVmChanges)
 	z.InsertNewMomentum()
 
 	// receive validation
 	for _, amount := range []int64{fee - 1, fee + 1} {
-		settlementCall(t, z, deployFinalizeStep(user, deployDomain, deployCodeHash, types.ZnnTokenStandard, amount), constants.ErrInvalidTokenOrAmount)
+		settlementCall(t, z, chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, amount), constants.ErrInvalidTokenOrAmount)
 		autoreceive(t, z, user)
 		z.ExpectBalance(user, types.ZnnTokenStandard, startBalance)
 		z.ExpectBalance(user, types.QsrTokenStandard, startQsr)
-		expectDeployRecord(t, z, user, deployCodeHash)
-		expectDeployChunk(t, z, user, deployCodeHash, startHeight, 0, types.NewHash(payload))
-		expectCounter(t, z, 2)
+		expectChunkedRecord(t, z, user, chunkedPayloadHash)
+		expectChunkEntry(t, z, user, chunkedPayloadHash, startHeight, 0, types.NewHash(payload))
+		expectCounter(t, z, 0)
 		expectFeesCollected(t, z, 0)
 	}
 
-	settlementCall(t, z, deployFinalizeStep(user, deployDomain, deployCodeHash, types.ZnnTokenStandard, fee), nil)
+	settlementCall(t, z, chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, fee), nil)
+	expectCounter(t, z, 1)
 	expectFeesCollected(t, z, fee)
 }
 
-func TestSettlement_Deploy_FeeKeptWhenChunksDoNotMatchCodeHash(t *testing.T) {
-	z := newDeployZenon(t)
+func TestSettlement_ChunkedInput_FeeKeptWhenChunksDoNotMatchPayloadHash(t *testing.T) {
+	z := newChunkedZenon(t)
 	user := g.User1.Address
 	mismatched := types.Hash{0xEE}
 
-	startDeploy(t, z, user, mismatched, 100)
-	sendChunks(t, z, user, mismatched, deployPayload(100), 0)
-	settlementCall(t, z, deployFinalizeStep(user, deployDomain, mismatched, types.ZnnTokenStandard, 300), nil)
-	expectNoDeployRecord(t, z, user, mismatched)
+	startChunked(t, z, user, mismatched, 100)
+	sendChunks(t, z, user, mismatched, chunkedPayload(100), 0)
+	settlementCall(t, z, chunkedFinalizeStep(user, chunkedDomain, mismatched, types.ZnnTokenStandard, 300), nil)
+	expectNoChunkedRecord(t, z, user, mismatched)
 	expectFeesCollected(t, z, 300)
 }
 
-func TestSettlement_Deploy_StartRejections(t *testing.T) {
-	z := newDeployZenon(t)
+func TestSettlement_ChunkedInput_StartRejections(t *testing.T) {
+	z := newChunkedZenon(t)
 	user := g.User1.Address
 	total := uint64(100)
+	target := types.Hash{0x07}
+	maxPayload := uint64(testnetRuntimeConfig().MaxChunkedPayload)
 
-	// duplicate live record from the same deployer
-	startDeploy(t, z, user, deployCodeHash, total)
-	settlementCall(t, z, deployStartStep(user, deployDomain, deployCodeHash, total, 1, nil), constants.ErrForbiddenParam)
-	expectCounter(t, z, 1)
+	// duplicate live record from the same caller
+	startChunked(t, z, user, chunkedPayloadHash, total)
+	expectStartQueue(t, z, 0, 1)
+	settlementCall(t, z, chunkedStartStep(user, chunkedDomain, target, 5000, chunkedPayloadHash, total, 1), constants.ErrForbiddenParam)
+	expectStartQueue(t, z, 0, 1)
 
 	// unregistered domain
-	settlementCall(t, z, deployStartStep(user, 9, deployCodeHash, total, 1, nil), constants.ErrForbiddenParam)
-	expectCounter(t, z, 1)
+	settlementCall(t, z, chunkedStartStep(user, 9, target, 5000, chunkedPayloadHash, total, 1), constants.ErrForbiddenParam)
+	expectNoChunkedRecordIn(t, z, 9, user, chunkedPayloadHash)
 
 	// paused domain
 	registerDomains(t, z, 2)
 	paused := phase1Domain(2)
 	paused.Status = definition.DomainStatusPaused
 	settlementCall(t, z, registerDomainStep(g.User5.Address, paused), nil)
-	settlementCall(t, z, deployStartStep(user, 2, deployCodeHash, total, 1, nil), constants.ErrForbiddenParam)
-	expectCounter(t, z, 1)
+	settlementCall(t, z, chunkedStartStep(user, 2, target, 5000, chunkedPayloadHash, total, 1), constants.ErrForbiddenParam)
+	expectNoChunkedRecordIn(t, z, 2, user, chunkedPayloadHash)
+
+	// per-domain bounds, checked at the receive
+	over := types.Hash{0xAD}
+	settlementCall(t, z, chunkedStartStep(user, chunkedDomain, target, 5000, over, maxPayload+1, chunkCountOf(maxPayload+1)), constants.ErrForbiddenParam)
+	expectNoChunkedRecord(t, z, user, over)
+	settlementCall(t, z, chunkedStartStep(user, chunkedDomain, target, constants.MaxInputGas+1, over, total, 1), constants.ErrForbiddenParam)
+	expectNoChunkedRecord(t, z, user, over)
+	expectStartQueue(t, z, 0, 1)
 
 	// send validation
 	other := types.Hash{0xAB}
-	badMetadataHash := settlementStep(user, definition.SettlementDeployContractStartMethodName,
-		deployDomain, other, types.Hash{0x01}, total, uint32(1), []byte{})
-	longMetadata := deployPayload(constants.MaxContractMetadataSize + 1)
 	for name, block := range map[string]*nom.AccountBlock{
-		"metadata hash mismatch": badMetadataHash,
-		"metadata too long":      deployStartStep(user, deployDomain, other, total, 1, longMetadata),
-		"zero total size":        deployStartStep(user, deployDomain, other, 0, 0, nil),
-		"total size too large":   deployStartStep(user, deployDomain, other, constants.MaxCodeSize+1, deployChunkCount(constants.MaxCodeSize+1), nil),
-		"chunk count too low":    deployStartStep(user, deployDomain, other, constants.MaxDeployChunkData+1, 1, nil),
-		"chunk count too high":   deployStartStep(user, deployDomain, other, total, 2, nil),
-		"chunk count zero":       deployStartStep(user, deployDomain, other, total, 0, nil),
+		"zero total size":      chunkedStartStep(user, chunkedDomain, target, 5000, other, 0, 0),
+		"total size above u32": chunkedStartStep(user, chunkedDomain, target, 5000, other, math.MaxUint32+1, chunkCountOf(math.MaxUint32+1)),
+		"chunk count too low":  chunkedStartStep(user, chunkedDomain, target, 5000, other, constants.MaxChunkData+1, 1),
+		"chunk count too high": chunkedStartStep(user, chunkedDomain, target, 5000, other, total, 2),
+		"chunk count zero":     chunkedStartStep(user, chunkedDomain, target, 5000, other, total, 0),
+		"plasma limit too big": chunkedStartStep(user, chunkedDomain, target, math.MaxInt64, other, total, 1),
 	} {
 		t.Run(name, func(t *testing.T) { settlementRejectedAtSend(z, block) })
 	}
-	maxMetadata := deployPayload(constants.MaxContractMetadataSize)
-	settlementCall(t, z, deployStartStep(user, deployDomain, other, total, 1, maxMetadata), nil)
-	expectCounter(t, z, 2)
+	expectNoChunkedRecord(t, z, user, other)
 
-	withAmount := deployStartStep(user, deployDomain, types.Hash{0xAC}, total, 1, nil)
+	withAmount := chunkedStartStep(user, chunkedDomain, target, 5000, types.Hash{0xAC}, total, 1)
 	withAmount.Amount = big.NewInt(1)
 	z.InsertSendBlock(withAmount, constants.ErrInvalidTokenOrAmount, mock.SkipVmChanges)
 	z.InsertNewMomentum()
-	expectCounter(t, z, 2)
+
+	// both bounds are inclusive
+	settlementCall(t, z, chunkedStartStep(user, chunkedDomain, target, constants.MaxInputGas, other, maxPayload, chunkCountOf(maxPayload)), nil)
+	expectChunkedRecord(t, z, user, other)
+	expectStartQueue(t, z, 0, 2)
+	expectCounter(t, z, 0)
 }
 
-func TestSettlement_Deploy_ChunkRejections(t *testing.T) {
-	z := newDeployZenon(t)
+func TestSettlement_ChunkedInput_ChunkRejections(t *testing.T) {
+	z := newChunkedZenon(t)
 	user := g.User1.Address
-	total := uint64(constants.MaxDeployChunkData + 100)
-	payload := deployPayload(int(total))
-	chunk0 := deployChunkData(payload, 0)
-	chunk1 := deployChunkData(payload, 1)
+	total := uint64(constants.MaxChunkData + 100)
+	payload := chunkedPayload(int(total))
+	chunk0 := chunkData(payload, 0)
+	chunk1 := chunkData(payload, 1)
 
 	// absent record
-	settlementCall(t, z, deployChunkStep(user, deployDomain, deployCodeHash, 0, chunk0), constants.ErrDataNonExistent)
+	settlementCall(t, z, chunkedChunkStep(user, chunkedDomain, chunkedPayloadHash, 0, chunk0), constants.ErrDataNonExistent)
 	expectCounter(t, z, 0)
 
-	startDeploy(t, z, user, deployCodeHash, total)
-	expectCounter(t, z, 1)
+	startChunked(t, z, user, chunkedPayloadHash, total)
+	expectCounter(t, z, 0)
 
 	// a chunk from another address looks up its own key
-	settlementCall(t, z, deployChunkStep(g.User2.Address, deployDomain, deployCodeHash, 0, chunk0), constants.ErrDataNonExistent)
-	record := expectDeployRecord(t, z, user, deployCodeHash)
+	settlementCall(t, z, chunkedChunkStep(g.User2.Address, chunkedDomain, chunkedPayloadHash, 0, chunk0), constants.ErrDataNonExistent)
+	record := expectChunkedRecord(t, z, user, chunkedPayloadHash)
 	if record.ReceivedCount != 0 {
-		t.Fatalf("expected the deployer's ReceivedCount 0, got %d", record.ReceivedCount)
+		t.Fatalf("expected the caller's ReceivedCount 0, got %d", record.ReceivedCount)
 	}
-	expectNoDeployChunk(t, z, user, deployCodeHash, record.StartHeight, 0)
-	expectCounter(t, z, 1)
+	expectNoChunkEntry(t, z, user, chunkedPayloadHash, record.StartHeight, 0)
+	expectCounter(t, z, 0)
 
 	for _, tc := range []struct {
 		index uint32
@@ -1775,87 +1812,87 @@ func TestSettlement_Deploy_ChunkRejections(t *testing.T) {
 		{1, chunk1[:len(chunk1)-1]},                    // last chunk too short
 		{0, chunk1},                                    // non-last chunk with the last chunk's length
 	} {
-		settlementCall(t, z, deployChunkStep(user, deployDomain, deployCodeHash, tc.index, tc.data), constants.ErrForbiddenParam)
+		settlementCall(t, z, chunkedChunkStep(user, chunkedDomain, chunkedPayloadHash, tc.index, tc.data), constants.ErrForbiddenParam)
 		autoreceive(t, z, user)
-		expectCounter(t, z, 1)
+		expectCounter(t, z, 0)
 	}
-	record = expectDeployRecord(t, z, user, deployCodeHash)
+	record = expectChunkedRecord(t, z, user, chunkedPayloadHash)
 	if record.ReceivedCount != 0 {
 		t.Fatalf("expected ReceivedCount 0, got %d", record.ReceivedCount)
 	}
-	expectNoDeployChunk(t, z, user, deployCodeHash, record.StartHeight, 0)
-	expectNoDeployChunk(t, z, user, deployCodeHash, record.StartHeight, 1)
+	expectNoChunkEntry(t, z, user, chunkedPayloadHash, record.StartHeight, 0)
+	expectNoChunkEntry(t, z, user, chunkedPayloadHash, record.StartHeight, 1)
 
 	// duplicate index
-	sendChunks(t, z, user, deployCodeHash, payload, 0)
-	expectCounter(t, z, 2)
-	settlementCall(t, z, deployChunkStep(user, deployDomain, deployCodeHash, 0, chunk0), constants.ErrForbiddenParam)
-	expectCounter(t, z, 2)
-	if got := expectDeployRecord(t, z, user, deployCodeHash).ReceivedCount; got != 1 {
+	sendChunks(t, z, user, chunkedPayloadHash, payload, 0)
+	expectCounter(t, z, 0)
+	settlementCall(t, z, chunkedChunkStep(user, chunkedDomain, chunkedPayloadHash, 0, chunk0), constants.ErrForbiddenParam)
+	expectCounter(t, z, 0)
+	if got := expectChunkedRecord(t, z, user, chunkedPayloadHash).ReceivedCount; got != 1 {
 		t.Fatalf("expected ReceivedCount 1 after the rejected duplicate, got %d", got)
 	}
 
 	// send validation
-	badHash := settlementStep(user, definition.SettlementDeployContractChunkMethodName,
-		deployDomain, deployCodeHash, uint32(1), types.Hash{0x01}, chunk1)
+	badHash := settlementStep(user, definition.SettlementChunkedInputChunkMethodName,
+		chunkedDomain, chunkedPayloadHash, uint32(1), types.Hash{0x01}, chunk1)
 	settlementRejectedAtSend(z, badHash)
-	oversize := deployPayload(constants.MaxDeployChunkData + 1)
-	settlementRejectedAtSend(z, deployChunkStep(user, deployDomain, deployCodeHash, 1, oversize))
-	settlementRejectedAtSend(z, deployChunkStep(user, deployDomain, deployCodeHash, 1, []byte{}))
-	withAmount := deployChunkStep(user, deployDomain, deployCodeHash, 1, chunk1)
+	oversize := chunkedPayload(constants.MaxChunkData + 1)
+	settlementRejectedAtSend(z, chunkedChunkStep(user, chunkedDomain, chunkedPayloadHash, 1, oversize))
+	settlementRejectedAtSend(z, chunkedChunkStep(user, chunkedDomain, chunkedPayloadHash, 1, []byte{}))
+	withAmount := chunkedChunkStep(user, chunkedDomain, chunkedPayloadHash, 1, chunk1)
 	withAmount.Amount = big.NewInt(1)
 	z.InsertSendBlock(withAmount, constants.ErrInvalidTokenOrAmount, mock.SkipVmChanges)
 	z.InsertNewMomentum()
-	expectCounter(t, z, 2)
+	expectCounter(t, z, 0)
 }
 
-func TestSettlement_Deploy_FinalizeRejections(t *testing.T) {
-	z := newDeployZenon(t)
+func TestSettlement_ChunkedInput_FinalizeRejections(t *testing.T) {
+	z := newChunkedZenon(t)
 	user := g.User1.Address
-	total := uint64(constants.MaxDeployChunkData + 100)
-	payload := deployPayload(int(total))
+	total := uint64(constants.MaxChunkData + 100)
+	payload := chunkedPayload(int(total))
 	fee := int64(total) * 3
 
-	startDeploy(t, z, user, deployCodeHash, total)
-	sendChunks(t, z, user, deployCodeHash, payload, 1)
-	settlementCall(t, z, deployFinalizeStep(user, deployDomain, deployCodeHash, types.ZnnTokenStandard, fee), constants.ErrForbiddenParam)
+	startChunked(t, z, user, chunkedPayloadHash, total)
+	sendChunks(t, z, user, chunkedPayloadHash, payload, 1)
+	settlementCall(t, z, chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, fee), constants.ErrForbiddenParam)
 	autoreceive(t, z, user)
-	expectDeployRecord(t, z, user, deployCodeHash)
-	expectCounter(t, z, 2)
+	expectChunkedRecord(t, z, user, chunkedPayloadHash)
+	expectCounter(t, z, 0)
 	expectFeesCollected(t, z, 0)
 
-	sendChunks(t, z, user, deployCodeHash, payload, 0)
-	settlementCall(t, z, deployFinalizeStep(g.User2.Address, deployDomain, deployCodeHash, types.ZnnTokenStandard, fee), constants.ErrDataNonExistent)
-	expectDeployRecord(t, z, user, deployCodeHash)
-	expectCounter(t, z, 3)
+	sendChunks(t, z, user, chunkedPayloadHash, payload, 0)
+	settlementCall(t, z, chunkedFinalizeStep(g.User2.Address, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, fee), constants.ErrDataNonExistent)
+	expectChunkedRecord(t, z, user, chunkedPayloadHash)
+	expectCounter(t, z, 0)
 	expectFeesCollected(t, z, 0)
 
-	settlementCall(t, z, deployFinalizeStep(user, deployDomain, deployCodeHash, types.ZnnTokenStandard, fee), nil)
-	settlementCall(t, z, deployFinalizeStep(user, deployDomain, deployCodeHash, types.ZnnTokenStandard, fee), constants.ErrDataNonExistent)
-	expectCounter(t, z, 4)
+	settlementCall(t, z, chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, fee), nil)
+	settlementCall(t, z, chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, fee), constants.ErrDataNonExistent)
+	expectCounter(t, z, 1)
 	expectFeesCollected(t, z, fee)
 }
 
-func TestSettlement_Deploy_FinalizeWithoutPeripheryConfig(t *testing.T) {
+func TestSettlement_ChunkedInput_FinalizeWithoutPeripheryConfig(t *testing.T) {
 	z := newSettlementZenon(t)
 	constants.MinSoftDelay = 10
-	registerDomains(t, z, deployDomain)
+	registerDomains(t, z, chunkedDomain)
 	user := g.User1.Address
 	startBalance := balanceOf(t, z, user, types.ZnnTokenStandard)
 
-	startDeploy(t, z, user, deployCodeHash, 100)
-	sendChunks(t, z, user, deployCodeHash, deployPayload(100), 0)
-	settlementCall(t, z, deployFinalizeStep(user, deployDomain, deployCodeHash, types.ZnnTokenStandard, 300), constants.ErrDataNonExistent)
+	startChunked(t, z, user, chunkedPayloadHash, 100)
+	sendChunks(t, z, user, chunkedPayloadHash, chunkedPayload(100), 0)
+	settlementCall(t, z, chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, 300), constants.ErrDataNonExistent)
 	autoreceive(t, z, user)
 	z.ExpectBalance(user, types.ZnnTokenStandard, startBalance)
-	expectDeployRecord(t, z, user, deployCodeHash)
-	expectCounter(t, z, 2)
+	expectChunkedRecord(t, z, user, chunkedPayloadHash)
+	expectCounter(t, z, 0)
 	expectFeesCollected(t, z, 0)
 }
 
 // The expiry window spans enough momentums to trigger the periodic
 // contract updates, whose debug logs the shared setup would reject.
-func newDeployExpiryZenon(t *testing.T) mock.MockZenon {
+func newChunkedExpiryZenon(t *testing.T) mock.MockZenon {
 	z := mock.NewMockZenon(t)
 	t.Cleanup(z.StopPanic)
 	activateOffchainExecution(t, z)
@@ -1863,158 +1900,157 @@ func newDeployExpiryZenon(t *testing.T) mock.MockZenon {
 	savedAdmin := types.NetworkAdmin
 	types.NetworkAdmin = g.User5.Address
 	t.Cleanup(func() { types.NetworkAdmin = savedAdmin })
-	registerDomains(t, z, deployDomain)
-	setBytecodePrice(t, z, 3)
+	registerDomains(t, z, chunkedDomain)
+	setPayloadPrice(t, z, 3)
 	return z
 }
 
-func TestSettlement_Deploy_Expiry(t *testing.T) {
-	z := newDeployExpiryZenon(t)
+func TestSettlement_ChunkedInput_Expiry(t *testing.T) {
+	z := newChunkedExpiryZenon(t)
 	user := g.User1.Address
-	payload := deployPayload(100)
+	payload := chunkedPayload(100)
 
-	startDeploy(t, z, user, deployCodeHash, 100)
-	first := expectDeployRecord(t, z, user, deployCodeHash)
-	sendChunks(t, z, user, deployCodeHash, payload, 0)
-	expectCounter(t, z, 2)
+	startChunked(t, z, user, chunkedPayloadHash, 100)
+	first := expectChunkedRecord(t, z, user, chunkedPayloadHash)
+	sendChunks(t, z, user, chunkedPayloadHash, payload, 0)
+	expectCounter(t, z, 0)
 
-	advanceMomentums(t, z, constants.DeploymentExpiryWindow)
-	settlementCall(t, z, deployChunkStep(user, deployDomain, deployCodeHash, 0, payload), constants.ErrDataNonExistent)
-	settlementCall(t, z, deployFinalizeStep(user, deployDomain, deployCodeHash, types.ZnnTokenStandard, 300), constants.ErrDataNonExistent)
-	settlementCall(t, z, upgradeContractStep(user, deployDomain, types.Hash{0x01}, deployCodeHash, types.ZnnTokenStandard, 300), constants.ErrDataNonExistent)
-	expectCounter(t, z, 2)
+	advanceMomentums(t, z, constants.ChunkedInputExpiryWindow)
+	settlementCall(t, z, chunkedChunkStep(user, chunkedDomain, chunkedPayloadHash, 0, payload), constants.ErrDataNonExistent)
+	settlementCall(t, z, chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, 300), constants.ErrDataNonExistent)
+	expectCounter(t, z, 0)
 	// an expired record stays stored until a start sweeps it
-	expectDeployRecord(t, z, user, deployCodeHash)
+	expectChunkedRecord(t, z, user, chunkedPayloadHash)
 
-	startDeploy(t, z, user, deployCodeHash, 100)
-	second := expectDeployRecord(t, z, user, deployCodeHash)
-	if second.StartHeight <= first.StartHeight+constants.DeploymentExpiryWindow-1 {
+	startChunked(t, z, user, chunkedPayloadHash, 100)
+	second := expectChunkedRecord(t, z, user, chunkedPayloadHash)
+	if second.StartHeight <= first.StartHeight+constants.ChunkedInputExpiryWindow-1 {
 		t.Fatalf("expected a fresh start height, got %d after %d", second.StartHeight, first.StartHeight)
 	}
 	if second.ReceivedCount != 0 {
 		t.Fatalf("expected ReceivedCount 0 after the restart, got %d", second.ReceivedCount)
 	}
-	expectNoDeployChunk(t, z, user, deployCodeHash, second.StartHeight, 0)
-	expectNoDeployChunk(t, z, user, deployCodeHash, first.StartHeight, 0)
+	expectNoChunkEntry(t, z, user, chunkedPayloadHash, second.StartHeight, 0)
+	expectNoChunkEntry(t, z, user, chunkedPayloadHash, first.StartHeight, 0)
 	expectStartQueue(t, z, 1, 2)
-	expectCounter(t, z, 3)
+	expectCounter(t, z, 0)
 }
 
-func TestSettlement_Deploy_ExpirySweep(t *testing.T) {
-	z := newDeployExpiryZenon(t)
+func TestSettlement_ChunkedInput_ExpirySweep(t *testing.T) {
+	z := newChunkedExpiryZenon(t)
 	u1, u2 := g.User1.Address, g.User2.Address
-	payload := deployPayload(100)
+	payload := chunkedPayload(100)
 	chunkHash := types.NewHash(payload)
 	x1, x2, f, y := types.Hash{0xA1}, types.Hash{0xA2}, types.Hash{0xA3}, types.Hash{0xA4}
-	k := deployCodeHash
+	k := chunkedPayloadHash
 
-	startDeploy(t, z, u1, x1, 100)
-	x1Start := expectDeployRecord(t, z, u1, x1).StartHeight
+	startChunked(t, z, u1, x1, 100)
+	x1Start := expectChunkedRecord(t, z, u1, x1).StartHeight
 	sendChunks(t, z, u1, x1, payload, 0)
-	startDeploy(t, z, u1, x2, 100)
-	startDeploy(t, z, u1, k, 100)
-	kOld := expectDeployRecord(t, z, u1, k).StartHeight
+	startChunked(t, z, u1, x2, 100)
+	startChunked(t, z, u1, k, 100)
+	kOld := expectChunkedRecord(t, z, u1, k).StartHeight
 	sendChunks(t, z, u1, k, payload, 0)
-	startDeploy(t, z, u2, f, 100)
-	fStart := expectDeployRecord(t, z, u2, f).StartHeight
+	startChunked(t, z, u2, f, 100)
+	fStart := expectChunkedRecord(t, z, u2, f).StartHeight
 	sendChunks(t, z, u2, f, payload, 0)
-	settlementCall(t, z, deployFinalizeStep(u2, deployDomain, f, types.ZnnTokenStandard, 300), nil)
-	expectCounter(t, z, 8)
+	settlementCall(t, z, chunkedFinalizeStep(u2, chunkedDomain, f, types.ZnnTokenStandard, 300), nil)
+	expectCounter(t, z, 1)
 	expectStartQueue(t, z, 0, 4)
 
-	advanceMomentums(t, z, constants.DeploymentExpiryWindow)
-	settlementCall(t, z, deployStartStep(u1, 9, k, 100, 1, nil), constants.ErrForbiddenParam)
+	advanceMomentums(t, z, constants.ChunkedInputExpiryWindow)
+	settlementCall(t, z, chunkedStartStep(u1, 9, types.Hash{0x07}, 5000, k, 100, 1), constants.ErrForbiddenParam)
 	expectStartQueue(t, z, 0, 4)
-	expectDeployRecord(t, z, u1, x1)
+	expectChunkedRecord(t, z, u1, x1)
 
-	startDeploy(t, z, u1, k, 100)
-	expectCounter(t, z, 9)
-	expectNoDeployRecord(t, z, u1, x1)
-	expectNoDeployChunk(t, z, u1, x1, x1Start, 0)
-	expectNoDeployRecord(t, z, u1, x2)
-	kNew := expectDeployRecord(t, z, u1, k)
+	startChunked(t, z, u1, k, 100)
+	expectCounter(t, z, 1)
+	expectNoChunkedRecord(t, z, u1, x1)
+	expectNoChunkEntry(t, z, u1, x1, x1Start, 0)
+	expectNoChunkedRecord(t, z, u1, x2)
+	kNew := expectChunkedRecord(t, z, u1, k)
 	if kNew.StartHeight <= kOld || kNew.ReceivedCount != 0 {
 		t.Fatalf("unexpected restarted record %+v after start height %d", kNew, kOld)
 	}
-	expectDeployChunk(t, z, u1, k, kOld, 0, chunkHash)
+	expectChunkEntry(t, z, u1, k, kOld, 0, chunkHash)
 	expectStartQueue(t, z, 2, 5)
 
 	sendChunks(t, z, u1, k, payload, 0)
-	expectCounter(t, z, 10)
-	if got := expectDeployRecord(t, z, u1, k).ReceivedCount; got != 1 {
+	expectCounter(t, z, 1)
+	if got := expectChunkedRecord(t, z, u1, k).ReceivedCount; got != 1 {
 		t.Fatalf("expected ReceivedCount 1, got %d", got)
 	}
 
-	startDeploy(t, z, u2, y, 100)
-	expectCounter(t, z, 11)
-	kAfter := expectDeployRecord(t, z, u1, k)
+	startChunked(t, z, u2, y, 100)
+	expectCounter(t, z, 1)
+	kAfter := expectChunkedRecord(t, z, u1, k)
 	if kAfter.StartHeight != kNew.StartHeight || kAfter.ReceivedCount != 1 {
 		t.Fatalf("unexpected record %+v after the sweep of the predecessor's entry", kAfter)
 	}
-	expectDeployChunk(t, z, u1, k, kNew.StartHeight, 0, chunkHash)
-	expectNoDeployChunk(t, z, u1, k, kOld, 0)
-	expectNoDeployRecord(t, z, u2, f)
-	expectNoDeployChunk(t, z, u2, f, fStart, 0)
+	expectChunkEntry(t, z, u1, k, kNew.StartHeight, 0, chunkHash)
+	expectNoChunkEntry(t, z, u1, k, kOld, 0)
+	expectNoChunkedRecord(t, z, u2, f)
+	expectNoChunkEntry(t, z, u2, f, fStart, 0)
 	expectStartQueue(t, z, 4, 6)
 
-	settlementCall(t, z, deployFinalizeStep(u1, deployDomain, k, types.ZnnTokenStandard, 300), nil)
-	expectCounter(t, z, 12)
-	expectNoDeployRecord(t, z, u1, k)
-	expectNoDeployChunk(t, z, u1, k, kNew.StartHeight, 0)
+	settlementCall(t, z, chunkedFinalizeStep(u1, chunkedDomain, k, types.ZnnTokenStandard, 300), nil)
+	expectCounter(t, z, 2)
+	expectNoChunkedRecord(t, z, u1, k)
+	expectNoChunkEntry(t, z, u1, k, kNew.StartHeight, 0)
 }
 
-func TestSettlement_Deploy_IgnoresPauseScopes(t *testing.T) {
-	z := newDeployZenon(t)
+func TestSettlement_ChunkedInput_IgnoresPauseScopes(t *testing.T) {
+	z := newChunkedZenon(t)
 	user := g.User1.Address
-	payload := deployPayload(100)
+	payload := chunkedPayload(100)
 
 	settlementCall(t, z, pauseStep(g.User5.Address, 0, true, definition.PauseScopeSubmit, true), nil)
 	settlementCall(t, z, pauseStep(g.User5.Address, 0, true, definition.PauseScopeRelay, true), nil)
-	startDeploy(t, z, user, deployCodeHash, 100)
-	sendChunks(t, z, user, deployCodeHash, payload, 0)
-	settlementCall(t, z, deployFinalizeStep(user, deployDomain, deployCodeHash, types.ZnnTokenStandard, 300), nil)
-	expectCounter(t, z, 3)
+	startChunked(t, z, user, chunkedPayloadHash, 100)
+	sendChunks(t, z, user, chunkedPayloadHash, payload, 0)
+	settlementCall(t, z, chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, 300), nil)
+	expectCounter(t, z, 1)
 }
 
-func TestSettlement_Deploy_SameCodeHashTwoDeployers(t *testing.T) {
-	z := newDeployZenon(t)
-	payload := deployPayload(100)
+func TestSettlement_ChunkedInput_SamePayloadHashTwoCallers(t *testing.T) {
+	z := newChunkedZenon(t)
+	payload := chunkedPayload(100)
 
-	startDeploy(t, z, g.User1.Address, deployCodeHash, 100)
-	sendChunks(t, z, g.User1.Address, deployCodeHash, payload, 0)
-	user1Record := expectDeployRecord(t, z, g.User1.Address, deployCodeHash)
-	expectCounter(t, z, 2)
+	startChunked(t, z, g.User1.Address, chunkedPayloadHash, 100)
+	sendChunks(t, z, g.User1.Address, chunkedPayloadHash, payload, 0)
+	user1Record := expectChunkedRecord(t, z, g.User1.Address, chunkedPayloadHash)
+	expectCounter(t, z, 0)
 
-	startDeploy(t, z, g.User2.Address, deployCodeHash, 100)
-	expectCounter(t, z, 3)
+	startChunked(t, z, g.User2.Address, chunkedPayloadHash, 100)
+	expectCounter(t, z, 0)
 
-	after1 := expectDeployRecord(t, z, g.User1.Address, deployCodeHash)
-	after2 := expectDeployRecord(t, z, g.User2.Address, deployCodeHash)
+	after1 := expectChunkedRecord(t, z, g.User1.Address, chunkedPayloadHash)
+	after2 := expectChunkedRecord(t, z, g.User2.Address, chunkedPayloadHash)
 	if after1.StartHeight != user1Record.StartHeight {
-		t.Fatalf("expected the first deployer's start height to stay %d, got %d", user1Record.StartHeight, after1.StartHeight)
+		t.Fatalf("expected the first caller's start height to stay %d, got %d", user1Record.StartHeight, after1.StartHeight)
 	}
-	expectDeployChunk(t, z, g.User1.Address, deployCodeHash, after1.StartHeight, 0, types.NewHash(payload))
+	expectChunkEntry(t, z, g.User1.Address, chunkedPayloadHash, after1.StartHeight, 0, types.NewHash(payload))
 	if after2.ReceivedCount != 0 {
-		t.Fatalf("expected ReceivedCount 0 for the second deployer, got %d", after2.ReceivedCount)
+		t.Fatalf("expected ReceivedCount 0 for the second caller, got %d", after2.ReceivedCount)
 	}
-	expectNoDeployChunk(t, z, g.User2.Address, deployCodeHash, after2.StartHeight, 0)
-	if after2.Deployer != g.User2.Address || after1.Deployer != g.User1.Address {
-		t.Fatalf("records carry the wrong deployer")
+	expectNoChunkEntry(t, z, g.User2.Address, chunkedPayloadHash, after2.StartHeight, 0)
+	if after2.Caller != g.User2.Address || after1.Caller != g.User1.Address {
+		t.Fatalf("records carry the wrong caller")
 	}
 }
 
-func TestSettlement_Deploy_PlasmaPricing(t *testing.T) {
-	z := newDeployZenon(t)
+func TestSettlement_ChunkedInput_PlasmaPricing(t *testing.T) {
+	z := newChunkedZenon(t)
 	user := g.User1.Address
-	full := deployPayload(constants.MaxDeployChunkData)
+	full := chunkedPayload(constants.MaxChunkData)
 
-	start := z.InsertSendBlock(deployStartStep(user, deployDomain, deployCodeHash, 100, 1, nil), nil, mock.SkipVmChanges)
+	start := z.InsertSendBlock(chunkedStartStep(user, chunkedDomain, types.Hash{0x07}, 5000, chunkedPayloadHash, 100, 1), nil, mock.SkipVmChanges)
 	if start.BasePlasma != uint64(constants.EmbeddedSimplePlasma) {
 		t.Fatalf("expected start base plasma %d, got %d", uint64(constants.EmbeddedSimplePlasma), start.BasePlasma)
 	}
 	z.InsertNewMomentum()
 
-	chunk := z.InsertSendBlock(deployChunkStep(user, deployDomain, deployCodeHash, 0, full), nil, mock.SkipVmChanges)
+	chunk := z.InsertSendBlock(chunkedChunkStep(user, chunkedDomain, chunkedPayloadHash, 0, full), nil, mock.SkipVmChanges)
 	want := uint64(constants.AccountBlockBasePlasma + constants.ABByteDataPlasma*len(chunk.Data))
 	if len(chunk.Data) != 15556 || chunk.BasePlasma != 1078808 || chunk.BasePlasma != want {
 		t.Fatalf("expected chunk base plasma 1078808 for 15556 bytes, got %d for %d bytes", chunk.BasePlasma, len(chunk.Data))
@@ -2030,16 +2066,16 @@ func TestSettlement_Deploy_PlasmaPricing(t *testing.T) {
 	z.InsertNewMomentum()
 }
 
-func TestSettlement_Deploy_ChunkSendsExhaustPlasma(t *testing.T) {
-	z := newDeployZenon(t)
+func TestSettlement_ChunkedInput_ChunkSendsExhaustPlasma(t *testing.T) {
+	z := newChunkedZenon(t)
 	user := g.User1.Address
-	full := deployPayload(constants.MaxDeployChunkData)
+	full := chunkedPayload(constants.MaxChunkData)
 
 	z.InsertNewMomentum()
 	for i := 0; i < 9; i++ {
-		z.InsertSendBlock(deployChunkStep(user, deployDomain, deployCodeHash, 0, full), nil, mock.SkipVmChanges)
+		z.InsertSendBlock(chunkedChunkStep(user, chunkedDomain, chunkedPayloadHash, 0, full), nil, mock.SkipVmChanges)
 	}
-	z.InsertSendBlock(deployChunkStep(user, deployDomain, deployCodeHash, 0, full), constants.ErrNotEnoughPlasma, mock.SkipVmChanges)
+	z.InsertSendBlock(chunkedChunkStep(user, chunkedDomain, chunkedPayloadHash, 0, full), constants.ErrNotEnoughPlasma, mock.SkipVmChanges)
 	z.InsertNewMomentum()
 	z.InsertNewMomentum()
 }
@@ -2436,25 +2472,12 @@ func TestSettlement_ReleaseWithdrawals_EmptyQueueIsRejected(t *testing.T) {
 }
 
 // ============================================================================
-// CallL2, UpgradeContract, TransferContractOwnership and BuyStorage
+// CallL2 and BuyStorage
 // ============================================================================
 
 func callL2Step(from types.Address, zts types.ZenonTokenStandard, amount int64, domainId uint32, target types.Hash, plasmaLimit uint64, payload []byte) *nom.AccountBlock {
 	block := settlementStep(from, definition.SettlementCallL2MethodName, domainId, target, plasmaLimit, payload)
 	block.TokenStandard = zts
-	block.Amount = big.NewInt(amount)
-	return block
-}
-
-func upgradeContractStep(from types.Address, domainId uint32, contractId, newCodeHash types.Hash, zts types.ZenonTokenStandard, amount int64) *nom.AccountBlock {
-	block := settlementStep(from, definition.SettlementUpgradeContractMethodName, domainId, contractId, newCodeHash)
-	block.TokenStandard = zts
-	block.Amount = big.NewInt(amount)
-	return block
-}
-
-func transferOwnershipStep(from types.Address, domainId uint32, contractId types.Hash, newOwner types.Address, amount int64) *nom.AccountBlock {
-	block := settlementStep(from, definition.SettlementTransferContractOwnershipMethodName, domainId, contractId, newOwner)
 	block.Amount = big.NewInt(amount)
 	return block
 }
@@ -2612,184 +2635,36 @@ func TestSettlement_CallL2_IgnoresPauseScopes(t *testing.T) {
 	expectCounter(t, z, 1)
 }
 
-// completeDeploy starts a deployment of 100 bytes and sends its chunk.
-func completeDeploy(t *testing.T, z mock.MockZenon, from types.Address, codeHash types.Hash) {
-	t.Helper()
-	startDeploy(t, z, from, codeHash, 100)
-	sendChunks(t, z, from, codeHash, deployPayload(100), 0)
-}
-
-func TestSettlement_UpgradeContract_ConsumesOwnRecord(t *testing.T) {
-	z := newDeployZenon(t)
-	user := g.User1.Address
-	total := uint64(constants.MaxDeployChunkData + 100)
-	payload := deployPayload(int(total))
-	fee := int64(total) * 3
-	znnAsset := assetIdFor(types.ZnnTokenStandard)
-	contractId := types.Hash{0x55}
-	startBalance := balanceOf(t, z, user, types.ZnnTokenStandard)
-
-	startDeploy(t, z, user, deployCodeHash, total)
-	sendChunks(t, z, user, deployCodeHash, payload, 0, 1)
-	startHeight := expectDeployRecord(t, z, user, deployCodeHash).StartHeight
-	expectCounter(t, z, 3)
-
-	settlementCall(t, z, upgradeContractStep(user, deployDomain, contractId, deployCodeHash, types.ZnnTokenStandard, fee), nil)
-	expectNoDeployRecord(t, z, user, deployCodeHash)
-	expectNoDeployChunk(t, z, user, deployCodeHash, startHeight, 0)
-	expectNoDeployChunk(t, z, user, deployCodeHash, startHeight, 1)
-	expectCounter(t, z, 4)
-	expectAssignedInput(t, z, deployDomain, 3, types.ZeroHash, 0, fee)
-	expectFeesCollected(t, z, fee)
-	z.ExpectBalance(user, types.ZnnTokenStandard, startBalance-fee)
-	if got := totalDepositedOf(t, z, deployDomain, znnAsset); got.Sign() != 0 {
-		t.Fatalf("expected TotalDeposited 0, got %v", got)
-	}
-
-	settlementCall(t, z, deployFinalizeStep(user, deployDomain, deployCodeHash, types.ZnnTokenStandard, fee), constants.ErrDataNonExistent)
-	expectCounter(t, z, 4)
-}
-
-func TestSettlement_UpgradeContract_Rejections(t *testing.T) {
-	z := newDeployZenon(t)
-	user := g.User1.Address
-	fee := int64(300)
-	contractId := types.Hash{0x55}
-	hash := deployCodeHash
-	startBalance := balanceOf(t, z, user, types.ZnnTokenStandard)
-
-	expectUnchanged := func(counter uint64) {
-		t.Helper()
-		autoreceive(t, z, user)
-		z.ExpectBalance(user, types.ZnnTokenStandard, startBalance)
-		expectCounter(t, z, counter)
-		expectFeesCollected(t, z, 0)
-	}
-
-	// no record
-	settlementCall(t, z, upgradeContractStep(user, deployDomain, contractId, hash, types.ZnnTokenStandard, fee), constants.ErrDataNonExistent)
-	expectUnchanged(0)
-
-	// only another deployer holds a complete record
-	completeDeploy(t, z, g.User2.Address, hash)
-	settlementCall(t, z, upgradeContractStep(user, deployDomain, contractId, hash, types.ZnnTokenStandard, fee), constants.ErrDataNonExistent)
-	if _, err := deployRecordOf(t, z, g.User2.Address, hash); err != nil {
-		t.Fatalf("expected the other deployer's record to stay, got %v", err)
-	}
-	expectUnchanged(2)
-
-	// incomplete record
-	total := uint64(constants.MaxDeployChunkData + 100)
-	incomplete := types.Hash{0xAA}
-	startDeploy(t, z, user, incomplete, total)
-	sendChunks(t, z, user, incomplete, deployPayload(int(total)), 1)
-	settlementCall(t, z, upgradeContractStep(user, deployDomain, contractId, incomplete, types.ZnnTokenStandard, int64(total)*3), constants.ErrForbiddenParam)
-	expectDeployRecord(t, z, user, incomplete)
-	expectUnchanged(4)
-
-	// wrong fee
-	completeDeploy(t, z, user, hash)
-	settlementCall(t, z, upgradeContractStep(user, deployDomain, contractId, hash, types.ZnnTokenStandard, fee-1), constants.ErrInvalidTokenOrAmount)
-	expectDeployRecord(t, z, user, hash)
-	expectUnchanged(6)
-
-	// QSR is rejected at send
-	z.InsertSendBlock(upgradeContractStep(user, deployDomain, contractId, hash, types.QsrTokenStandard, fee), constants.ErrInvalidTokenOrAmount, mock.SkipVmChanges)
-	z.InsertNewMomentum()
-	z.InsertSendBlock(upgradeContractStep(user, deployDomain, contractId, hash, types.ZnnTokenStandard, 0), constants.ErrInvalidTokenOrAmount, mock.SkipVmChanges)
-	z.InsertNewMomentum()
-	expectDeployRecord(t, z, user, hash)
-
-	// a record consumed by finalize
-	settlementCall(t, z, deployFinalizeStep(user, deployDomain, hash, types.ZnnTokenStandard, fee), nil)
-	settlementCall(t, z, upgradeContractStep(user, deployDomain, contractId, hash, types.ZnnTokenStandard, fee), constants.ErrDataNonExistent)
-	expectCounter(t, z, 7)
-	expectFeesCollected(t, z, fee)
-
-	// a paused domain
-	other := types.Hash{0xBB}
-	completeDeploy(t, z, user, other)
-	pauseDomain(t, z, deployDomain)
-	settlementCall(t, z, upgradeContractStep(user, deployDomain, contractId, other, types.ZnnTokenStandard, fee), constants.ErrForbiddenParam)
-	expectDeployRecord(t, z, user, other)
-	expectCounter(t, z, 9)
-	expectFeesCollected(t, z, fee)
-}
-
-func TestSettlement_UpgradeContract_WithoutPeripheryConfig(t *testing.T) {
-	z := newSettlementZenon(t)
-	constants.MinSoftDelay = 10
-	registerDomains(t, z, deployDomain)
-	user := g.User1.Address
-	startBalance := balanceOf(t, z, user, types.ZnnTokenStandard)
-
-	completeDeploy(t, z, user, deployCodeHash)
-	settlementCall(t, z, upgradeContractStep(user, deployDomain, types.Hash{0x55}, deployCodeHash, types.ZnnTokenStandard, 300), constants.ErrDataNonExistent)
-	autoreceive(t, z, user)
-	z.ExpectBalance(user, types.ZnnTokenStandard, startBalance)
-	expectDeployRecord(t, z, user, deployCodeHash)
-	expectCounter(t, z, 2)
-	expectFeesCollected(t, z, 0)
-}
-
-func TestSettlement_TransferContractOwnership(t *testing.T) {
-	z := newSettlementZenon(t)
-	registerDomains(t, z, 1)
-	user := g.User1.Address
-	contractId := types.Hash{0x66}
-	start := balanceOf(t, z, user, types.ZnnTokenStandard)
-
-	settlementCall(t, z, transferOwnershipStep(user, 1, contractId, g.User2.Address, 0), nil)
-	expectCounter(t, z, 1)
-	expectAssignedInput(t, z, 1, 0, types.ZeroHash, 0, 0)
-
-	// a zero new owner renounces ownership
-	settlementCall(t, z, transferOwnershipStep(user, 1, contractId, types.Address{}, 0), nil)
-	expectCounter(t, z, 2)
-	expectAssignedInput(t, z, 1, 1, types.ZeroHash, 0, 0)
-
-	// an attached amount is rejected at send
-	z.InsertSendBlock(transferOwnershipStep(user, 1, contractId, g.User2.Address, 1), constants.ErrInvalidTokenOrAmount, mock.SkipVmChanges)
-	z.InsertNewMomentum()
-	expectCounter(t, z, 2)
-
-	settlementCall(t, z, transferOwnershipStep(user, 9, contractId, g.User2.Address, 0), constants.ErrForbiddenParam)
-	pauseDomain(t, z, 1)
-	settlementCall(t, z, transferOwnershipStep(user, 1, contractId, g.User2.Address, 0), constants.ErrForbiddenParam)
-	expectCounter(t, z, 2)
-	z.ExpectBalance(user, types.ZnnTokenStandard, start)
-}
-
 func TestSettlement_BuyStorage(t *testing.T) {
-	z := newDeployZenon(t)
+	z := newChunkedZenon(t)
 	user := g.User1.Address
 	contractId := types.Hash{0x77}
 	znnAsset := assetIdFor(types.ZnnTokenStandard)
 	start := balanceOf(t, z, user, types.ZnnTokenStandard)
 	startQsr := balanceOf(t, z, user, types.QsrTokenStandard)
 
-	settlementCall(t, z, buyStorageStep(user, deployDomain, contractId, 50, types.ZnnTokenStandard, 50), nil)
+	settlementCall(t, z, buyStorageStep(user, chunkedDomain, contractId, 50, types.ZnnTokenStandard, 50), nil)
 	expectCounter(t, z, 1)
-	expectAssignedInput(t, z, deployDomain, 0, types.ZeroHash, 0, 50)
+	expectAssignedInput(t, z, chunkedDomain, 0, types.ZeroHash, 0, 50)
 	expectFeesCollected(t, z, 50)
 	z.ExpectBalance(user, types.ZnnTokenStandard, start-50)
-	if got := totalDepositedOf(t, z, deployDomain, znnAsset); got.Sign() != 0 {
+	if got := totalDepositedOf(t, z, chunkedDomain, znnAsset); got.Sign() != 0 {
 		t.Fatalf("expected TotalDeposited 0, got %v", got)
 	}
 
-	// the bytecode price is not the state price
-	settlementCall(t, z, buyStorageStep(user, deployDomain, contractId, 50, types.ZnnTokenStandard, 150), constants.ErrInvalidTokenOrAmount)
+	// the payload price is not the state price
+	settlementCall(t, z, buyStorageStep(user, chunkedDomain, contractId, 50, types.ZnnTokenStandard, 150), constants.ErrInvalidTokenOrAmount)
 	autoreceive(t, z, user)
 	z.ExpectBalance(user, types.ZnnTokenStandard, start-50)
 	expectCounter(t, z, 1)
 	expectFeesCollected(t, z, 50)
 
 	// send validation
-	z.InsertSendBlock(buyStorageStep(user, deployDomain, contractId, 50, types.QsrTokenStandard, 50), constants.ErrInvalidTokenOrAmount, mock.SkipVmChanges)
+	z.InsertSendBlock(buyStorageStep(user, chunkedDomain, contractId, 50, types.QsrTokenStandard, 50), constants.ErrInvalidTokenOrAmount, mock.SkipVmChanges)
 	z.InsertNewMomentum()
-	z.InsertSendBlock(buyStorageStep(user, deployDomain, contractId, 50, types.ZnnTokenStandard, 0), constants.ErrInvalidTokenOrAmount, mock.SkipVmChanges)
+	z.InsertSendBlock(buyStorageStep(user, chunkedDomain, contractId, 50, types.ZnnTokenStandard, 0), constants.ErrInvalidTokenOrAmount, mock.SkipVmChanges)
 	z.InsertNewMomentum()
-	z.InsertSendBlock(buyStorageStep(user, deployDomain, contractId, 0, types.ZnnTokenStandard, 50), constants.ErrForbiddenParam, mock.SkipVmChanges)
+	z.InsertSendBlock(buyStorageStep(user, chunkedDomain, contractId, 0, types.ZnnTokenStandard, 50), constants.ErrForbiddenParam, mock.SkipVmChanges)
 	z.InsertNewMomentum()
 	z.ExpectBalance(user, types.QsrTokenStandard, startQsr)
 	expectCounter(t, z, 1)
@@ -2798,8 +2673,8 @@ func TestSettlement_BuyStorage(t *testing.T) {
 	settlementCall(t, z, buyStorageStep(user, 9, contractId, 50, types.ZnnTokenStandard, 50), constants.ErrForbiddenParam)
 	expectCounter(t, z, 1)
 
-	pauseDomain(t, z, deployDomain)
-	settlementCall(t, z, buyStorageStep(user, deployDomain, contractId, 50, types.ZnnTokenStandard, 50), constants.ErrForbiddenParam)
+	pauseDomain(t, z, chunkedDomain)
+	settlementCall(t, z, buyStorageStep(user, chunkedDomain, contractId, 50, types.ZnnTokenStandard, 50), constants.ErrForbiddenParam)
 	autoreceive(t, z, user)
 	z.ExpectBalance(user, types.ZnnTokenStandard, start-50)
 	expectCounter(t, z, 1)
@@ -2809,11 +2684,11 @@ func TestSettlement_BuyStorage(t *testing.T) {
 func TestSettlement_BuyStorage_WithoutPeripheryConfig(t *testing.T) {
 	z := newSettlementZenon(t)
 	constants.MinSoftDelay = 10
-	registerDomains(t, z, deployDomain)
+	registerDomains(t, z, chunkedDomain)
 	user := g.User1.Address
 	start := balanceOf(t, z, user, types.ZnnTokenStandard)
 
-	settlementCall(t, z, buyStorageStep(user, deployDomain, types.Hash{0x77}, 50, types.ZnnTokenStandard, 50), constants.ErrDataNonExistent)
+	settlementCall(t, z, buyStorageStep(user, chunkedDomain, types.Hash{0x77}, 50, types.ZnnTokenStandard, 50), constants.ErrDataNonExistent)
 	autoreceive(t, z, user)
 	z.ExpectBalance(user, types.ZnnTokenStandard, start)
 	expectCounter(t, z, 0)
@@ -2831,28 +2706,23 @@ func sendSettlementInput(t *testing.T, z mock.MockZenon, block *nom.AccountBlock
 }
 
 func TestSettlement_OrdinalEntryNamesSend(t *testing.T) {
-	z := newDeployZenon(t)
-	configureAsset(t, z, deployDomain, assetIdFor(types.ZnnTokenStandard))
+	z := newChunkedZenon(t)
+	configureAsset(t, z, chunkedDomain, assetIdFor(types.ZnnTokenStandard))
 	user := g.User1.Address
 	target := types.Hash{0x07}
-	codeA := types.Hash{0xA1}
-	codeB := types.Hash{0xB1}
+	payloadA := types.Hash{0xA1}
 
 	var hashes []types.Hash
 	send := func(block *nom.AccountBlock) {
 		hashes = append(hashes, sendSettlementInput(t, z, block))
 	}
-	send(depositStep(user, types.ZnnTokenStandard, 100, deployDomain, target, 5000))
-	send(callL2Step(user, types.ZnnTokenStandard, 50, deployDomain, target, 5000, []byte("call")))
-	send(callL2Step(user, types.QsrTokenStandard, 0, deployDomain, target, 0, nil))
-	send(deployStartStep(user, deployDomain, codeA, 100, 1, nil))
-	send(deployChunkStep(user, deployDomain, codeA, 0, deployPayload(100)))
-	send(deployFinalizeStep(user, deployDomain, codeA, types.ZnnTokenStandard, 300))
-	send(deployStartStep(user, deployDomain, codeB, 100, 1, nil))
-	send(deployChunkStep(user, deployDomain, codeB, 0, deployPayload(100)))
-	send(upgradeContractStep(user, deployDomain, types.Hash{0x55}, codeB, types.ZnnTokenStandard, 300))
-	send(transferOwnershipStep(user, deployDomain, types.Hash{0x66}, g.User2.Address, 0))
-	send(buyStorageStep(user, deployDomain, types.Hash{0x77}, 50, types.ZnnTokenStandard, 50))
+	send(depositStep(user, types.ZnnTokenStandard, 100, chunkedDomain, target, 5000))
+	send(callL2Step(user, types.ZnnTokenStandard, 50, chunkedDomain, target, 5000, []byte("call")))
+	send(callL2Step(user, types.QsrTokenStandard, 0, chunkedDomain, target, 0, nil))
+	settlementCall(t, z, chunkedStartStep(user, chunkedDomain, target, 5000, payloadA, 100, 1), nil)
+	settlementCall(t, z, chunkedChunkStep(user, chunkedDomain, payloadA, 0, chunkedPayload(100)), nil)
+	send(chunkedFinalizeStep(user, chunkedDomain, payloadA, types.ZnnTokenStandard, 300))
+	send(buyStorageStep(user, chunkedDomain, types.Hash{0x77}, 50, types.ZnnTokenStandard, 50))
 
 	seen := map[types.Hash]bool{}
 	for _, h := range hashes {
@@ -2862,7 +2732,7 @@ func TestSettlement_OrdinalEntryNamesSend(t *testing.T) {
 		seen[h] = true
 	}
 	for k, want := range hashes {
-		o, err := definition.GetDomainInputOrdinal(settlementStorage(t, z), deployDomain, uint64(k))
+		o, err := definition.GetDomainInputOrdinal(settlementStorage(t, z), chunkedDomain, uint64(k))
 		common.FailIfErr(t, err)
 		if o.GlobalInputIndex != uint64(k) {
 			t.Fatalf("ordinal %d: global index %d want %d", k, o.GlobalInputIndex, k)
@@ -2872,11 +2742,11 @@ func TestSettlement_OrdinalEntryNamesSend(t *testing.T) {
 		}
 	}
 
-	settlementCall(t, z, transferOwnershipStep(user, 9, types.Hash{0x66}, g.User2.Address, 0), constants.ErrForbiddenParam)
+	settlementCall(t, z, callL2Step(user, types.ZnnTokenStandard, 0, 9, target, 0, nil), constants.ErrForbiddenParam)
 	if _, err := definition.GetDomainInputOrdinal(settlementStorage(t, z), 9, 0); err != constants.ErrDataNonExistent {
 		t.Fatalf("rejected send: expected ErrDataNonExistent for domain 9, got %v", err)
 	}
-	if _, err := definition.GetDomainInputOrdinal(settlementStorage(t, z), deployDomain, uint64(len(hashes))); err != constants.ErrDataNonExistent {
+	if _, err := definition.GetDomainInputOrdinal(settlementStorage(t, z), chunkedDomain, uint64(len(hashes))); err != constants.ErrDataNonExistent {
 		t.Fatalf("rejected send: expected ErrDataNonExistent past the last ordinal, got %v", err)
 	}
 }
@@ -2893,7 +2763,7 @@ func TestSettlement_GetProofVerifiesOrdinalEntry(t *testing.T) {
 	t.Cleanup(func() { types.NetworkAdmin = savedAdmin })
 
 	registerDomains(t, z, 1)
-	h := sendSettlementInput(t, z, transferOwnershipStep(g.User1.Address, 1, types.Hash{0x66}, g.User2.Address, 0))
+	h := sendSettlementInput(t, z, callL2Step(g.User1.Address, types.ZnnTokenStandard, 0, 1, types.Hash{0x07}, 0, nil))
 
 	ledgerApi := api.NewLedgerApi(z)
 	m, err := ledgerApi.GetFrontierMomentum()
@@ -3083,14 +2953,14 @@ func TestSettlement_InputAdmission_DomainBounds(t *testing.T) {
 func TestSettlement_BuyStorage_RejectsRuntimeStorageFees(t *testing.T) {
 	z := newSettlementZenon(t)
 	constants.MinSoftDelay = 10
-	p := phase1Domain(deployDomain)
+	p := phase1Domain(chunkedDomain)
 	p.RuntimeConfig = encodedRuntimeConfig(func(c *definition.RuntimeConfig) { c.StorageFees = definition.StorageFeesRuntime })
 	settlementCall(t, z, registerDomainStep(g.User5.Address, p), nil)
-	setBytecodePrice(t, z, 3)
+	setPayloadPrice(t, z, 3)
 	user := g.User1.Address
 	start := balanceOf(t, z, user, types.ZnnTokenStandard)
 
-	settlementCall(t, z, buyStorageStep(user, deployDomain, types.Hash{0x77}, 50, types.ZnnTokenStandard, 50), constants.ErrForbiddenParam)
+	settlementCall(t, z, buyStorageStep(user, chunkedDomain, types.Hash{0x77}, 50, types.ZnnTokenStandard, 50), constants.ErrForbiddenParam)
 	autoreceive(t, z, user)
 	z.ExpectBalance(user, types.ZnnTokenStandard, start)
 	expectCounter(t, z, 0)

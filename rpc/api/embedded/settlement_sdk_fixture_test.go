@@ -41,8 +41,8 @@ func TestDumpSettlementSdkRpcFixture(t *testing.T) {
 		SubmittedAtHeight: 1000, FinalizeAtHeight: 2000, AssetFlowSummary: []byte{0, 0, 0, 0},
 		ProofData: []byte{}, State: 0, IsFinalized: true,
 	}
-	record := &SettlementDeployRecord{
-		DomainId: 3, Deployer: addr, CodeHash: h(10), MetadataHash: h(11), TotalSize: 40000,
+	record := &SettlementChunkedInputRecord{
+		DomainId: 3, Caller: addr, PayloadHash: h(10), TargetContract: h(11), PlasmaLimit: 500000, TotalSize: 40000,
 		ChunkCount: 3, StartHeight: 100, ReceivedCount: 2, ExpiresAtHeight: 2980, IsExpired: false,
 	}
 	asset := &SettlementAssetInfo{
@@ -51,23 +51,23 @@ func TestDumpSettlementSdkRpcFixture(t *testing.T) {
 	}
 
 	fixture := map[string]interface{}{
-		"domainInfo":      domain,
-		"domainInfoBare":  domainBare,
-		"allDomains":      &SettlementDomainInfoList{Count: 2, List: []*SettlementDomainInfo{domain, domainBare}},
-		"emptyDomains":    &SettlementDomainInfoList{Count: 0, List: []*SettlementDomainInfo{}},
-		"batch":           batch,
-		"batches":         &SettlementBatchList{Count: 1, List: []*SettlementBatch{batch}},
-		"deployRecord":    record,
-		"deployRecords":   &SettlementDeployRecordList{Count: 1, List: []*SettlementDeployRecord{record}},
-		"pauseState":      &SettlementPauseInfo{Global: &SettlementPauseState{SubmitPaused: true}, Domains: []*SettlementDomainPauseState{{DomainId: 3, RelayPaused: true}}},
-		"peripheryConfig": &SettlementPeripheryConfig{ZnnPerByteOfBytecode: "100", ZnnPerByteOfState: "200"},
-		"executorSet":     &SettlementExecutorList{Count: 1, List: []*SettlementExecutor{{PillarName: "pillar-one", ExecutorAddress: addr, RegistrationHeight: 50, Status: 0}}},
-		"feeInfo":         &SettlementFeeInfo{TotalFeesCollected: "1000", TotalFeesBurned: "300", TotalFeesCredited: "700", TotalRewardsCollected: "100", PendingEpochHead: &SettlementFeeEpoch{Epoch: 4, FinalityHeight: 9000}},
-		"feeInfoNoHead":   &SettlementFeeInfo{TotalFeesCollected: "0", TotalFeesBurned: "0", TotalFeesCredited: "0", TotalRewardsCollected: "0"},
-		"assetInfo":       asset,
-		"releaseQueue":    &SettlementReleaseQueue{Head: 2, Tail: 3, Count: 1, List: []*SettlementReleaseQueueEntry{{RegistrationIndex: 2, Recipient: addr, AssetId: h(12), Amount: "77", OutboxId: h(13)}}},
-		"timeChallenges":  &SettlementTimeChallengeList{Count: 1, List: []*SettlementTimeChallenge{{MethodName: "SetAssetConfig/3/" + h(12).String(), ParamsHash: h(14), ChallengeStartHeight: 800, DueHeight: 1801}}},
-		"emptyChallenges": &SettlementTimeChallengeList{Count: 0, List: []*SettlementTimeChallenge{}},
+		"domainInfo":          domain,
+		"domainInfoBare":      domainBare,
+		"allDomains":          &SettlementDomainInfoList{Count: 2, List: []*SettlementDomainInfo{domain, domainBare}},
+		"emptyDomains":        &SettlementDomainInfoList{Count: 0, List: []*SettlementDomainInfo{}},
+		"batch":               batch,
+		"batches":             &SettlementBatchList{Count: 1, List: []*SettlementBatch{batch}},
+		"chunkedInputRecord":  record,
+		"chunkedInputRecords": &SettlementChunkedInputRecordList{Count: 1, List: []*SettlementChunkedInputRecord{record}},
+		"pauseState":          &SettlementPauseInfo{Global: &SettlementPauseState{SubmitPaused: true}, Domains: []*SettlementDomainPauseState{{DomainId: 3, RelayPaused: true}}},
+		"peripheryConfig":     &SettlementPeripheryConfig{ZnnPerByteOfPayload: "100", ZnnPerByteOfState: "200"},
+		"executorSet":         &SettlementExecutorList{Count: 1, List: []*SettlementExecutor{{PillarName: "pillar-one", ExecutorAddress: addr, RegistrationHeight: 50, Status: 0}}},
+		"feeInfo":             &SettlementFeeInfo{TotalFeesCollected: "1000", TotalFeesBurned: "300", TotalFeesCredited: "700", TotalRewardsCollected: "100", PendingEpochHead: &SettlementFeeEpoch{Epoch: 4, FinalityHeight: 9000}},
+		"feeInfoNoHead":       &SettlementFeeInfo{TotalFeesCollected: "0", TotalFeesBurned: "0", TotalFeesCredited: "0", TotalRewardsCollected: "0"},
+		"assetInfo":           asset,
+		"releaseQueue":        &SettlementReleaseQueue{Head: 2, Tail: 3, Count: 1, List: []*SettlementReleaseQueueEntry{{RegistrationIndex: 2, Recipient: addr, AssetId: h(12), Amount: "77", OutboxId: h(13)}}},
+		"timeChallenges":      &SettlementTimeChallengeList{Count: 1, List: []*SettlementTimeChallenge{{MethodName: "SetAssetConfig/3/" + h(12).String(), ParamsHash: h(14), ChallengeStartHeight: 800, DueHeight: 1801}}},
+		"emptyChallenges":     &SettlementTimeChallengeList{Count: 0, List: []*SettlementTimeChallenge{}},
 	}
 	raw, err := json.MarshalIndent(fixture, "", "  ")
 	if err != nil {

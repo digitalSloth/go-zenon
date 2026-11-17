@@ -715,10 +715,10 @@ func TestVerifyAssetFlowDeposits_Rejects(t *testing.T) {
 }
 
 // ============================================================================
-// Deploy records and bytecode fee
+// Chunked-input records and payload fee
 // ============================================================================
 
-func deployTestHash(b byte) types.Hash {
+func testHash(b byte) types.Hash {
 	var h types.Hash
 	for i := range h {
 		h[i] = b
@@ -726,23 +726,24 @@ func deployTestHash(b byte) types.Hash {
 	return h
 }
 
-// seedDeployRecord stores a header with chunkCount chunks and one chunk
+// seedChunkedInputRecord stores a header with chunkCount chunks and one chunk
 // entry for each index in filled.
-func seedDeployRecord(t *testing.T, storage db.DB, deployer types.Address, startHeight uint64, chunkCount uint32, filled ...int) *definition.DeployRecord {
+func seedChunkedInputRecord(t *testing.T, storage db.DB, caller types.Address, startHeight uint64, chunkCount uint32, filled ...int) *definition.ChunkedInputRecord {
 	t.Helper()
-	record := &definition.DeployRecord{
-		DeployRecordKey: definition.DeployRecordKey{DomainId: 1, Deployer: deployer, CodeHash: deployTestHash(0xC0)},
-		MetadataHash:    deployTestHash(0xD0),
-		TotalSize:       100,
-		ChunkCount:      chunkCount,
-		StartHeight:     startHeight,
-		ReceivedCount:   uint32(len(filled)),
+	record := &definition.ChunkedInputRecord{
+		ChunkedInputRecordKey: definition.ChunkedInputRecordKey{DomainId: 1, Caller: caller, PayloadHash: testHash(0xC0)},
+		TargetContract:        testHash(0xD0),
+		PlasmaLimit:           5000,
+		TotalSize:             100,
+		ChunkCount:            chunkCount,
+		StartHeight:           startHeight,
+		ReceivedCount:         uint32(len(filled)),
 	}
 	common.FailIfErr(t, record.Save(storage))
 	for _, i := range filled {
-		chunk := &definition.DeployChunk{
-			DeployChunkKey: definition.DeployChunkKey{DeployRecordKey: record.DeployRecordKey, StartHeight: startHeight, ChunkIndex: uint32(i)},
-			ChunkHash:      deployTestHash(byte(0x10 + i)),
+		chunk := &definition.ChunkedInputChunk{
+			ChunkedInputChunkKey: definition.ChunkedInputChunkKey{ChunkedInputRecordKey: record.ChunkedInputRecordKey, StartHeight: startHeight, ChunkIndex: uint32(i)},
+			ChunkHash:            testHash(byte(0x10 + i)),
 		}
 		common.FailIfErr(t, chunk.Save(storage))
 	}
@@ -756,92 +757,92 @@ func expectErr(t *testing.T, label string, got, want error) {
 	}
 }
 
-func TestGetLiveDeployRecord_AbsentAndOtherDeployer(t *testing.T) {
+func TestGetLiveChunkedInputRecord_AbsentAndOtherCaller(t *testing.T) {
 	storage := feeTestStorage()
-	codeHash := deployTestHash(0xC0)
-	_, err := getLiveDeployRecord(storage, 1, feeTestAddress(0x0A), codeHash, 10)
+	payloadHash := testHash(0xC0)
+	_, err := getLiveChunkedInputRecord(storage, 1, feeTestAddress(0x0A), payloadHash, 10)
 	expectErr(t, "absent", err, constants.ErrDataNonExistent)
 
-	seedDeployRecord(t, storage, feeTestAddress(0x0A), 10, 1)
-	record, err := getLiveDeployRecord(storage, 1, feeTestAddress(0x0A), codeHash, 10)
+	seedChunkedInputRecord(t, storage, feeTestAddress(0x0A), 10, 1)
+	record, err := getLiveChunkedInputRecord(storage, 1, feeTestAddress(0x0A), payloadHash, 10)
 	common.FailIfErr(t, err)
 	if record.StartHeight != 10 {
 		t.Fatalf("unexpected record %+v", record)
 	}
-	_, err = getLiveDeployRecord(storage, 1, feeTestAddress(0x0B), codeHash, 10)
-	expectErr(t, "other deployer", err, constants.ErrDataNonExistent)
-	_, err = getLiveDeployRecord(storage, 2, feeTestAddress(0x0A), codeHash, 10)
+	_, err = getLiveChunkedInputRecord(storage, 1, feeTestAddress(0x0B), payloadHash, 10)
+	expectErr(t, "other caller", err, constants.ErrDataNonExistent)
+	_, err = getLiveChunkedInputRecord(storage, 2, feeTestAddress(0x0A), payloadHash, 10)
 	expectErr(t, "other domain", err, constants.ErrDataNonExistent)
 }
 
-func TestGetLiveDeployRecord_ExpiryBoundary(t *testing.T) {
+func TestGetLiveChunkedInputRecord_ExpiryBoundary(t *testing.T) {
 	storage := feeTestStorage()
-	deployer := feeTestAddress(0x0A)
-	seedDeployRecord(t, storage, deployer, 100, 1)
-	codeHash := deployTestHash(0xC0)
+	caller := feeTestAddress(0x0A)
+	seedChunkedInputRecord(t, storage, caller, 100, 1)
+	payloadHash := testHash(0xC0)
 
-	_, err := getLiveDeployRecord(storage, 1, deployer, codeHash, 100+constants.DeploymentExpiryWindow-1)
+	_, err := getLiveChunkedInputRecord(storage, 1, caller, payloadHash, 100+constants.ChunkedInputExpiryWindow-1)
 	common.FailIfErr(t, err)
-	_, err = getLiveDeployRecord(storage, 1, deployer, codeHash, 100+constants.DeploymentExpiryWindow)
+	_, err = getLiveChunkedInputRecord(storage, 1, caller, payloadHash, 100+constants.ChunkedInputExpiryWindow)
 	expectErr(t, "at expiry height", err, constants.ErrDataNonExistent)
-	_, err = getLiveDeployRecord(storage, 1, deployer, codeHash, 100+constants.DeploymentExpiryWindow+5)
+	_, err = getLiveChunkedInputRecord(storage, 1, caller, payloadHash, 100+constants.ChunkedInputExpiryWindow+5)
 	expectErr(t, "after expiry height", err, constants.ErrDataNonExistent)
 }
 
-func TestConsumeDeployRecord_Rejections(t *testing.T) {
+func TestConsumeChunkedInputRecord_Rejections(t *testing.T) {
 	storage := feeTestStorage()
-	deployer := feeTestAddress(0x0A)
-	codeHash := deployTestHash(0xC0)
-	seedDeployRecord(t, storage, deployer, 10, 3, 0, 2)
+	caller := feeTestAddress(0x0A)
+	payloadHash := testHash(0xC0)
+	seedChunkedInputRecord(t, storage, caller, 10, 3, 0, 2)
 
-	_, err := consumeDeployRecord(storage, 1, feeTestAddress(0x0B), codeHash, 11)
+	_, err := consumeChunkedInputRecord(storage, 1, feeTestAddress(0x0B), payloadHash, 11)
 	expectErr(t, "other caller", err, constants.ErrDataNonExistent)
-	_, err = consumeDeployRecord(storage, 1, deployer, codeHash, 11)
+	_, err = consumeChunkedInputRecord(storage, 1, caller, payloadHash, 11)
 	expectErr(t, "missing chunk", err, constants.ErrForbiddenParam)
-	_, err = consumeDeployRecord(storage, 1, deployer, codeHash, 10+constants.DeploymentExpiryWindow)
+	_, err = consumeChunkedInputRecord(storage, 1, caller, payloadHash, 10+constants.ChunkedInputExpiryWindow)
 	expectErr(t, "expired", err, constants.ErrDataNonExistent)
 
-	record, err := definition.GetDeployRecord(storage, 1, deployer, codeHash)
+	record, err := definition.GetChunkedInputRecord(storage, 1, caller, payloadHash)
 	common.FailIfErr(t, err)
 	if record.StartHeight != 10 {
 		t.Fatalf("expected the record to stay stored, got %+v", record)
 	}
 }
 
-func TestConsumeDeployRecord_ReturnsAndDeletes(t *testing.T) {
+func TestConsumeChunkedInputRecord_ReturnsAndDeletes(t *testing.T) {
 	storage := feeTestStorage()
-	deployer := feeTestAddress(0x0A)
-	codeHash := deployTestHash(0xC0)
-	seedDeployRecord(t, storage, deployer, 10, 3, 0, 1, 2)
+	caller := feeTestAddress(0x0A)
+	payloadHash := testHash(0xC0)
+	seedChunkedInputRecord(t, storage, caller, 10, 3, 0, 1, 2)
 
-	record, err := consumeDeployRecord(storage, 1, deployer, codeHash, 11)
+	record, err := consumeChunkedInputRecord(storage, 1, caller, payloadHash, 11)
 	common.FailIfErr(t, err)
-	if record.ChunkCount != 3 || record.TotalSize != 100 || record.Deployer != deployer {
+	if record.ChunkCount != 3 || record.TotalSize != 100 || record.Caller != caller {
 		t.Fatalf("unexpected record %+v", record)
 	}
-	_, err = definition.GetDeployRecord(storage, 1, deployer, codeHash)
+	_, err = definition.GetChunkedInputRecord(storage, 1, caller, payloadHash)
 	expectErr(t, "after consume", err, constants.ErrDataNonExistent)
-	_, err = consumeDeployRecord(storage, 1, deployer, codeHash, 11)
+	_, err = consumeChunkedInputRecord(storage, 1, caller, payloadHash, 11)
 	expectErr(t, "second consume", err, constants.ErrDataNonExistent)
 	for i := uint32(0); i < 3; i++ {
-		_, err = definition.GetDeployChunk(storage, definition.DeployChunkKey{DeployRecordKey: record.DeployRecordKey, StartHeight: 10, ChunkIndex: i})
+		_, err = definition.GetChunkedInputChunk(storage, definition.ChunkedInputChunkKey{ChunkedInputRecordKey: record.ChunkedInputRecordKey, StartHeight: 10, ChunkIndex: i})
 		expectErr(t, "chunk after consume", err, constants.ErrDataNonExistent)
 	}
 }
 
-func enqueueSeed(t *testing.T, storage db.DB, record *definition.DeployRecord) {
+func enqueueSeed(t *testing.T, storage db.DB, record *definition.ChunkedInputRecord) {
 	t.Helper()
-	common.FailIfErr(t, definition.EnqueueDeployStart(storage, &definition.DeployStartQueueEntry{
+	common.FailIfErr(t, definition.EnqueueChunkedInputStart(storage, &definition.ChunkedInputStartQueueEntry{
 		DomainId:    record.DomainId,
-		Deployer:    record.Deployer,
-		CodeHash:    record.CodeHash,
+		Caller:      record.Caller,
+		PayloadHash: record.PayloadHash,
 		StartHeight: record.StartHeight,
 	}))
 }
 
-func hasDeployRecord(t *testing.T, storage db.DB, deployer types.Address) bool {
+func hasChunkedInputRecord(t *testing.T, storage db.DB, caller types.Address) bool {
 	t.Helper()
-	_, err := definition.GetDeployRecord(storage, 1, deployer, deployTestHash(0xC0))
+	_, err := definition.GetChunkedInputRecord(storage, 1, caller, testHash(0xC0))
 	if err == constants.ErrDataNonExistent {
 		return false
 	}
@@ -849,14 +850,14 @@ func hasDeployRecord(t *testing.T, storage db.DB, deployer types.Address) bool {
 	return true
 }
 
-func hasDeployChunk(t *testing.T, storage db.DB, deployer types.Address, startHeight uint64, index uint32) bool {
+func hasChunkedInputChunk(t *testing.T, storage db.DB, caller types.Address, startHeight uint64, index uint32) bool {
 	t.Helper()
-	key := definition.DeployChunkKey{
-		DeployRecordKey: definition.DeployRecordKey{DomainId: 1, Deployer: deployer, CodeHash: deployTestHash(0xC0)},
-		StartHeight:     startHeight,
-		ChunkIndex:      index,
+	key := definition.ChunkedInputChunkKey{
+		ChunkedInputRecordKey: definition.ChunkedInputRecordKey{DomainId: 1, Caller: caller, PayloadHash: testHash(0xC0)},
+		StartHeight:           startHeight,
+		ChunkIndex:            index,
 	}
-	_, err := definition.GetDeployChunk(storage, key)
+	_, err := definition.GetChunkedInputChunk(storage, key)
 	if err == constants.ErrDataNonExistent {
 		return false
 	}
@@ -866,19 +867,19 @@ func hasDeployChunk(t *testing.T, storage db.DB, deployer types.Address, startHe
 
 func queueHead(t *testing.T, storage db.DB) (uint64, uint64) {
 	t.Helper()
-	meta, err := definition.GetDeployStartQueueMeta(storage)
+	meta, err := definition.GetChunkedInputStartQueueMeta(storage)
 	common.FailIfErr(t, err)
 	return meta.Head, meta.Tail
 }
 
-func TestSweepExpiredDeployStarts_DrainsTwoPerStart(t *testing.T) {
+func TestSweepExpiredChunkedInputStarts_DrainsTwoPerStart(t *testing.T) {
 	storage := feeTestStorage()
-	w := uint64(constants.DeploymentExpiryWindow)
+	w := uint64(constants.ChunkedInputExpiryWindow)
 	for i := 0; i < 5; i++ {
-		enqueueSeed(t, storage, seedDeployRecord(t, storage, feeTestAddress(byte(0x0A+i)), 10, 2, 0))
+		enqueueSeed(t, storage, seedChunkedInputRecord(t, storage, feeTestAddress(byte(0x0A+i)), 10, 2, 0))
 	}
 	for n := 1; n <= 3; n++ {
-		common.FailIfErr(t, sweepExpiredDeployStarts(storage, 10+w))
+		common.FailIfErr(t, sweepExpiredChunkedInputStarts(storage, 10+w))
 		head, _ := queueHead(t, storage)
 		want := 2 * n
 		if want > 5 {
@@ -888,154 +889,182 @@ func TestSweepExpiredDeployStarts_DrainsTwoPerStart(t *testing.T) {
 			t.Fatalf("call %d: head %d want %d", n, head, want)
 		}
 		for i := 0; i < 5; i++ {
-			deployer := feeTestAddress(byte(0x0A + i))
+			caller := feeTestAddress(byte(0x0A + i))
 			swept := i < want
-			if hasDeployRecord(t, storage, deployer) == swept || hasDeployChunk(t, storage, deployer, 10, 0) == swept {
-				t.Fatalf("call %d: deployer %d swept=%v mismatch", n, i, swept)
+			if hasChunkedInputRecord(t, storage, caller) == swept || hasChunkedInputChunk(t, storage, caller, 10, 0) == swept {
+				t.Fatalf("call %d: caller %d swept=%v mismatch", n, i, swept)
 			}
 		}
 	}
-	common.FailIfErr(t, sweepExpiredDeployStarts(storage, 10+w))
+	common.FailIfErr(t, sweepExpiredChunkedInputStarts(storage, 10+w))
 	head, tail := queueHead(t, storage)
 	if head != 5 || tail != 5 {
 		t.Fatalf("head %d tail %d, want 5 5", head, tail)
 	}
-	_, err := definition.PeekDeployStart(storage)
+	_, err := definition.PeekChunkedInputStart(storage)
 	expectErr(t, "peek drained", err, constants.ErrDataNonExistent)
 }
 
-func TestSweepExpiredDeployStarts_StopsAtFirstUnexpired(t *testing.T) {
+func TestSweepExpiredChunkedInputStarts_StopsAtFirstUnexpired(t *testing.T) {
 	storage := feeTestStorage()
-	w := uint64(constants.DeploymentExpiryWindow)
+	w := uint64(constants.ChunkedInputExpiryWindow)
 	a, b := feeTestAddress(0x0A), feeTestAddress(0x0B)
-	enqueueSeed(t, storage, seedDeployRecord(t, storage, a, 10, 1))
-	enqueueSeed(t, storage, seedDeployRecord(t, storage, b, 11, 1))
+	enqueueSeed(t, storage, seedChunkedInputRecord(t, storage, a, 10, 1))
+	enqueueSeed(t, storage, seedChunkedInputRecord(t, storage, b, 11, 1))
 
-	common.FailIfErr(t, sweepExpiredDeployStarts(storage, 10+w-1))
-	if head, _ := queueHead(t, storage); head != 0 || !hasDeployRecord(t, storage, a) {
+	common.FailIfErr(t, sweepExpiredChunkedInputStarts(storage, 10+w-1))
+	if head, _ := queueHead(t, storage); head != 0 || !hasChunkedInputRecord(t, storage, a) {
 		t.Fatalf("expected nothing removed, head %d", head)
 	}
-	common.FailIfErr(t, sweepExpiredDeployStarts(storage, 10+w))
+	common.FailIfErr(t, sweepExpiredChunkedInputStarts(storage, 10+w))
 	if head, _ := queueHead(t, storage); head != 1 {
 		t.Fatalf("head %d want 1", head)
 	}
-	if hasDeployRecord(t, storage, a) || !hasDeployRecord(t, storage, b) {
+	if hasChunkedInputRecord(t, storage, a) || !hasChunkedInputRecord(t, storage, b) {
 		t.Fatal("expected only A removed")
 	}
 }
 
-func TestSweepExpiredDeployStarts_ConsumedRecordLeavesNothing(t *testing.T) {
+func TestSweepExpiredChunkedInputStarts_ConsumedRecordLeavesNothing(t *testing.T) {
 	storage := feeTestStorage()
-	w := uint64(constants.DeploymentExpiryWindow)
+	w := uint64(constants.ChunkedInputExpiryWindow)
 	a := feeTestAddress(0x0A)
-	enqueueSeed(t, storage, seedDeployRecord(t, storage, a, 10, 2, 0, 1))
-	_, err := consumeDeployRecord(storage, 1, a, deployTestHash(0xC0), 11)
+	enqueueSeed(t, storage, seedChunkedInputRecord(t, storage, a, 10, 2, 0, 1))
+	_, err := consumeChunkedInputRecord(storage, 1, a, testHash(0xC0), 11)
 	common.FailIfErr(t, err)
 
-	common.FailIfErr(t, sweepExpiredDeployStarts(storage, 10+w))
+	common.FailIfErr(t, sweepExpiredChunkedInputStarts(storage, 10+w))
 	if head, _ := queueHead(t, storage); head != 1 {
 		t.Fatalf("head %d want 1", head)
 	}
-	if hasDeployRecord(t, storage, a) || hasDeployChunk(t, storage, a, 10, 0) || hasDeployChunk(t, storage, a, 10, 1) {
+	if hasChunkedInputRecord(t, storage, a) || hasChunkedInputChunk(t, storage, a, 10, 0) || hasChunkedInputChunk(t, storage, a, 10, 1) {
 		t.Fatal("expected no header and no chunk entries")
 	}
 }
 
-func TestSweepExpiredDeployStarts_KeepsRestartedRecord(t *testing.T) {
+func TestSweepExpiredChunkedInputStarts_KeepsRestartedRecord(t *testing.T) {
 	storage := feeTestStorage()
-	w := uint64(constants.DeploymentExpiryWindow)
+	w := uint64(constants.ChunkedInputExpiryWindow)
 	a := feeTestAddress(0x0A)
-	enqueueSeed(t, storage, seedDeployRecord(t, storage, a, 10, 2, 0))
-	enqueueSeed(t, storage, seedDeployRecord(t, storage, a, 10+w, 2, 0))
+	enqueueSeed(t, storage, seedChunkedInputRecord(t, storage, a, 10, 2, 0))
+	enqueueSeed(t, storage, seedChunkedInputRecord(t, storage, a, 10+w, 2, 0))
 
-	common.FailIfErr(t, sweepExpiredDeployStarts(storage, 10+w))
+	common.FailIfErr(t, sweepExpiredChunkedInputStarts(storage, 10+w))
 	if head, _ := queueHead(t, storage); head != 1 {
 		t.Fatalf("head %d want 1", head)
 	}
-	record, err := definition.GetDeployRecord(storage, 1, a, deployTestHash(0xC0))
+	record, err := definition.GetChunkedInputRecord(storage, 1, a, testHash(0xC0))
 	common.FailIfErr(t, err)
 	if record.StartHeight != 10+w || record.ReceivedCount != 1 {
 		t.Fatalf("unexpected record %+v", record)
 	}
-	if !hasDeployChunk(t, storage, a, 10+w, 0) || hasDeployChunk(t, storage, a, 10, 0) {
+	if !hasChunkedInputChunk(t, storage, a, 10+w, 0) || hasChunkedInputChunk(t, storage, a, 10, 0) {
 		t.Fatal("expected the restart's chunk kept and the predecessor's chunk gone")
 	}
 }
 
-// deployStartContext serves a deploy start receive from a storage and a
+// chunkedInputContext serves a chunked-input receive from a storage and a
 // frontier height; the receive reads nothing else from the context.
-type deployStartContext struct {
+type chunkedInputContext struct {
 	vm_context.AccountVmContext
 	storage db.DB
 	height  uint64
 }
 
-func (c *deployStartContext) Storage() db.DB { return c.storage }
-func (c *deployStartContext) GetFrontierMomentum() (*nom.Momentum, error) {
+func (c *chunkedInputContext) Storage() db.DB { return c.storage }
+func (c *chunkedInputContext) GetFrontierMomentum() (*nom.Momentum, error) {
 	return &nom.Momentum{Height: c.height}, nil
 }
 
-// A start whose input index is exhausted fails after its sweep has run.
-// The receive runs on a snapshot, which the caller drops when the receive
-// fails, so none of the sweep's writes reach the base storage.
-func TestDeployContractStart_ExhaustedInputIndexLeavesSweepUnapplied(t *testing.T) {
+// chunkedInputBase returns a storage holding domain 1 with the given
+// runtime bounds, a Periphery config with payload price 3 and a complete
+// two-chunk record of the starter at height 10.
+func chunkedInputBase(t *testing.T, maxInputGas uint64, maxChunkedPayload uint32) (db.DB, types.Address) {
+	t.Helper()
 	base := feeTestStorage()
-	w := uint64(constants.DeploymentExpiryWindow)
-	deployers := []types.Address{feeTestAddress(0x0A), feeTestAddress(0x0B), feeTestAddress(0x0C)}
-	for _, deployer := range deployers {
-		enqueueSeed(t, base, seedDeployRecord(t, base, deployer, 10, 2, 0, 1))
+	starter := feeTestAddress(0x0D)
+	seedChunkedInputRecord(t, base, starter, 10, 2, 0, 1)
+	runtimeConfig := &definition.RuntimeConfig{MaxInputGas: maxInputGas, MaxChunkedPayload: maxChunkedPayload}
+	domain := &definition.DomainRecord{
+		DomainRecordKey: definition.DomainRecordKey{DomainId: 1},
+		DomainClass:     1,
+		RuntimeConfig:   runtimeConfig.Encode(),
 	}
-	domain := &definition.DomainRecord{DomainRecordKey: definition.DomainRecordKey{DomainId: 1}, DomainClass: 1}
 	common.FailIfErr(t, domain.Save(base))
+	common.FailIfErr(t, (&definition.PeripheryConfig{ZnnPerByteOfPayload: big.NewInt(3), ZnnPerByteOfState: big.NewInt(1)}).Save(base))
+	return base, starter
+}
+
+func chunkedInputFinalizeSend(t *testing.T, from types.Address, zts types.ZenonTokenStandard, amount int64) *nom.AccountBlock {
+	t.Helper()
+	data, err := definition.ABISettlement.PackMethod(definition.SettlementChunkedInputFinalizeMethodName, uint32(1), testHash(0xC0))
+	common.FailIfErr(t, err)
+	return &nom.AccountBlock{Address: from, TokenStandard: zts, Amount: big.NewInt(amount), Data: data}
+}
+
+// A finalize whose input index is exhausted fails after the record is
+// consumed. The receive runs on a snapshot, which the caller drops when
+// the receive fails, so the base storage keeps the record and its chunk
+// entries.
+func TestChunkedInputFinalize_ExhaustedInputIndexKeepsRecord(t *testing.T) {
+	base, starter := chunkedInputBase(t, constants.MaxInputGas, 262144)
 	common.FailIfErr(t, (&definition.ReceivedInputCounter{Count: math.MaxUint64}).Save(base))
 
-	starter := feeTestAddress(0x0D)
-	method := &SettlementDeployContractStartMethod{MethodName: definition.SettlementDeployContractStartMethodName}
-	data, err := definition.ABISettlement.PackMethod(method.MethodName,
-		uint32(1), deployTestHash(0xC0), types.NewHash(nil), uint64(100), uint32(1), []byte(nil))
-	common.FailIfErr(t, err)
-	send := &nom.AccountBlock{Address: starter, Amount: big.NewInt(0), Data: data}
-
+	method := &SettlementChunkedInputFinalizeMethod{MethodName: definition.SettlementChunkedInputFinalizeMethodName}
 	attempt := db.DisableNotFound(base.Snapshot())
-	_, err = method.ReceiveBlock(&deployStartContext{storage: attempt, height: 10 + w}, send)
-	expectErr(t, "exhausted start", err, constants.ErrSettlementInputIndexExhausted)
+	_, err := method.ReceiveBlock(&chunkedInputContext{storage: attempt, height: 11}, chunkedInputFinalizeSend(t, starter, types.ZnnTokenStandard, 300))
+	expectErr(t, "exhausted finalize", err, constants.ErrSettlementInputIndexExhausted)
 
-	if head, tail := queueHead(t, attempt); head != 2 || tail != 4 {
-		t.Fatalf("expected the attempt to have swept two entries and queued its own (head 2 tail 4), got head %d tail %d", head, tail)
+	if !hasChunkedInputRecord(t, base, starter) {
+		t.Fatal("header missing after the rejected finalize")
 	}
-	if hasDeployRecord(t, attempt, deployers[0]) || hasDeployRecord(t, attempt, deployers[1]) {
-		t.Fatal("expected the attempt to have swept the two oldest headers")
-	}
-
-	if head, tail := queueHead(t, base); head != 0 || tail != 3 {
-		t.Fatalf("expected the queue meta unchanged (head 0 tail 3), got head %d tail %d", head, tail)
-	}
-	for i, deployer := range deployers {
-		if !hasDeployRecord(t, base, deployer) {
-			t.Fatalf("deployer %d: header missing after the rejected start", i)
-		}
-		for chunk := uint32(0); chunk < 2; chunk++ {
-			if !hasDeployChunk(t, base, deployer, 10, chunk) {
-				t.Fatalf("deployer %d: chunk %d missing after the rejected start", i, chunk)
-			}
+	for chunk := uint32(0); chunk < 2; chunk++ {
+		if !hasChunkedInputChunk(t, base, starter, 10, chunk) {
+			t.Fatalf("chunk %d missing after the rejected finalize", chunk)
 		}
 	}
-	probe := db.DisableNotFound(base.Snapshot())
-	for index, deployer := range deployers {
-		entry, err := definition.DequeueDeployStart(probe)
-		common.FailIfErr(t, err)
-		if entry.Deployer != deployer || entry.StartHeight != 10 {
-			t.Fatalf("queue entry %d changed: %+v", index, entry)
-		}
-	}
-	if hasDeployRecord(t, base, starter) {
-		t.Fatal("rejected start left a header behind")
+	if got := collectedOf(t, base); got.Sign() != 0 {
+		t.Fatalf("expected no fee collected, got %s", got)
 	}
 	counter, err := definition.GetReceivedInputCounter(base)
 	common.FailIfErr(t, err)
 	if counter.Count != math.MaxUint64 {
 		t.Fatalf("expected the counter unchanged, got %d", counter.Count)
 	}
+}
+
+func TestChunkedInput_ReceiveRejections(t *testing.T) {
+	finalize := &SettlementChunkedInputFinalizeMethod{MethodName: definition.SettlementChunkedInputFinalizeMethodName}
+	chunk := &SettlementChunkedInputChunkMethod{MethodName: definition.SettlementChunkedInputChunkMethodName}
+
+	t.Run("finalize record plasma limit above the domain's", func(t *testing.T) {
+		base, starter := chunkedInputBase(t, 4999, 262144)
+		attempt := db.DisableNotFound(base.Snapshot())
+		_, err := finalize.ReceiveBlock(&chunkedInputContext{storage: attempt, height: 11}, chunkedInputFinalizeSend(t, starter, types.ZnnTokenStandard, 300))
+		expectErr(t, "plasma limit", err, constants.ErrForbiddenParam)
+	})
+	t.Run("finalize record total size above the domain's", func(t *testing.T) {
+		base, starter := chunkedInputBase(t, constants.MaxInputGas, 99)
+		attempt := db.DisableNotFound(base.Snapshot())
+		_, err := finalize.ReceiveBlock(&chunkedInputContext{storage: attempt, height: 11}, chunkedInputFinalizeSend(t, starter, types.ZnnTokenStandard, 300))
+		expectErr(t, "total size", err, constants.ErrForbiddenParam)
+	})
+	t.Run("finalize with a QSR attachment", func(t *testing.T) {
+		base, starter := chunkedInputBase(t, 4999, 262144)
+		attempt := db.DisableNotFound(base.Snapshot())
+		_, err := finalize.ReceiveBlock(&chunkedInputContext{storage: attempt, height: 11}, chunkedInputFinalizeSend(t, starter, types.QsrTokenStandard, 300))
+		expectErr(t, "QSR attachment", err, constants.ErrInvalidTokenOrAmount)
+	})
+	t.Run("chunk hash that does not match the chunk data", func(t *testing.T) {
+		base, starter := chunkedInputBase(t, 4999, 262144)
+		attempt := db.DisableNotFound(base.Snapshot())
+		data, err := definition.ABISettlement.PackMethod(definition.SettlementChunkedInputChunkMethodName,
+			uint32(1), testHash(0xC0), uint32(0), testHash(0x01), []byte("chunk"))
+		common.FailIfErr(t, err)
+		send := &nom.AccountBlock{Address: starter, Amount: big.NewInt(0), Data: data}
+		_, err = chunk.ReceiveBlock(&chunkedInputContext{storage: attempt, height: 11}, send)
+		expectErr(t, "chunk hash", err, constants.ErrForbiddenParam)
+	})
 }
 
 func feeBlock(zts types.ZenonTokenStandard, amount int64) *nom.AccountBlock {
@@ -1049,16 +1078,16 @@ func collectedOf(t *testing.T, storage db.DB) *big.Int {
 	return counters.TotalFeesCollected
 }
 
-func TestChargeBytecodeFee_NoPeripheryConfig(t *testing.T) {
+func TestChargePayloadFee_NoPeripheryConfig(t *testing.T) {
 	storage := feeTestStorage()
-	_, err := chargeBytecodeFee(storage, 100, feeBlock(types.ZnnTokenStandard, 100))
+	_, err := chargePayloadFee(storage, 100, feeBlock(types.ZnnTokenStandard, 100))
 	expectErr(t, "no config", err, constants.ErrDataNonExistent)
 	expectBig(t, "collected", collectedOf(t, storage), 0)
 }
 
-func TestChargeBytecodeFee_RejectsWrongTokenOrAmount(t *testing.T) {
+func TestChargePayloadFee_RejectsWrongTokenOrAmount(t *testing.T) {
 	storage := feeTestStorage()
-	common.FailIfErr(t, (&definition.PeripheryConfig{ZnnPerByteOfBytecode: big.NewInt(3), ZnnPerByteOfState: big.NewInt(1)}).Save(storage))
+	common.FailIfErr(t, (&definition.PeripheryConfig{ZnnPerByteOfPayload: big.NewInt(3), ZnnPerByteOfState: big.NewInt(1)}).Save(storage))
 	// fee = 100 * 3 = 300
 	for _, tc := range []struct {
 		name string
@@ -1069,23 +1098,23 @@ func TestChargeBytecodeFee_RejectsWrongTokenOrAmount(t *testing.T) {
 		{"znn one over", feeBlock(types.ZnnTokenStandard, 301)},
 		{"znn zero", feeBlock(types.ZnnTokenStandard, 0)},
 	} {
-		_, err := chargeBytecodeFee(storage, 100, tc.blk)
+		_, err := chargePayloadFee(storage, 100, tc.blk)
 		expectErr(t, tc.name, err, constants.ErrInvalidTokenOrAmount)
 		expectBig(t, tc.name+" collected", collectedOf(t, storage), 0)
 	}
 }
 
-func TestChargeBytecodeFee_ExactFeeIsCollected(t *testing.T) {
+func TestChargePayloadFee_ExactFeeIsCollected(t *testing.T) {
 	storage := feeTestStorage()
-	common.FailIfErr(t, (&definition.PeripheryConfig{ZnnPerByteOfBytecode: big.NewInt(3), ZnnPerByteOfState: big.NewInt(1)}).Save(storage))
+	common.FailIfErr(t, (&definition.PeripheryConfig{ZnnPerByteOfPayload: big.NewInt(3), ZnnPerByteOfState: big.NewInt(1)}).Save(storage))
 	seedCollected(t, storage, 50)
 
-	fee, err := chargeBytecodeFee(storage, 100, feeBlock(types.ZnnTokenStandard, 300))
+	fee, err := chargePayloadFee(storage, 100, feeBlock(types.ZnnTokenStandard, 300))
 	common.FailIfErr(t, err)
 	expectBig(t, "fee", fee, 300)
 	expectBig(t, "collected", collectedOf(t, storage), 350)
 
-	fee, err = chargeBytecodeFee(storage, 1, feeBlock(types.ZnnTokenStandard, 3))
+	fee, err = chargePayloadFee(storage, 1, feeBlock(types.ZnnTokenStandard, 3))
 	common.FailIfErr(t, err)
 	expectBig(t, "second fee", fee, 3)
 	expectBig(t, "second collected", collectedOf(t, storage), 353)
@@ -1132,7 +1161,7 @@ func TestDecodeBatchCommitment_DecodesFields(t *testing.T) {
 		t.Fatalf("unexpected version %d or mode %d", entry.ProtocolVersion, entry.DaMode)
 	}
 	for i, h := range []types.Hash{entry.PreStateRoot, entry.PostStateRoot, entry.InputRoot, entry.ReceiptRoot, entry.EventRoot, entry.OutboxRoot, entry.DaHash} {
-		if h != deployTestHash(byte(i+1)) {
+		if h != testHash(byte(i+1)) {
 			t.Fatalf("hash %d: got %v", i, h)
 		}
 	}
@@ -1205,7 +1234,7 @@ func encodeCommitment(s batchSpec) []byte {
 	out = append(out, s.pre[:]...)
 	out = append(out, s.post[:]...)
 	for i := 0; i < 5; i++ {
-		out = append(out, deployTestHash(byte(0x30+i)).Bytes()...)
+		out = append(out, testHash(byte(0x30+i)).Bytes()...)
 	}
 	out = append(out, s.daMode)
 	out = append(out, s.executor[:]...)
@@ -1251,7 +1280,7 @@ func TestSubmitBatchValidateSendBlock(t *testing.T) {
 func TestAdmitInput_AssignsDomainOrdinals(t *testing.T) {
 	storage := feeTestStorage()
 	for i, domain := range []uint32{1, 2, 1, 2, 1} {
-		common.FailIfErr(t, admitInput(storage, domain, deployTestHash(byte(i+1)), types.ZeroHash, nil, nil))
+		common.FailIfErr(t, admitInput(storage, domain, testHash(byte(i+1)), types.ZeroHash, nil, nil))
 	}
 
 	for _, w := range []struct {
@@ -1260,11 +1289,11 @@ func TestAdmitInput_AssignsDomainOrdinals(t *testing.T) {
 		global  uint64
 		send    types.Hash
 	}{
-		{1, 0, 0, deployTestHash(1)},
-		{1, 1, 2, deployTestHash(3)},
-		{1, 2, 4, deployTestHash(5)},
-		{2, 0, 1, deployTestHash(2)},
-		{2, 1, 3, deployTestHash(4)},
+		{1, 0, 0, testHash(1)},
+		{1, 1, 2, testHash(3)},
+		{1, 2, 4, testHash(5)},
+		{2, 0, 1, testHash(2)},
+		{2, 1, 3, testHash(4)},
 	} {
 		o, err := definition.GetDomainInputOrdinal(storage, w.domain, w.ordinal)
 		common.FailIfErr(t, err)
@@ -1315,7 +1344,7 @@ func admitN(t *testing.T, storage db.DB, domain uint32, n int, fee int64) {
 	}
 }
 
-func rootOf(b byte) types.Hash { return deployTestHash(b) }
+func rootOf(b byte) types.Hash { return testHash(b) }
 
 // submitBatch decodes spec through the wire format and accepts it at height.
 func submitBatch(t *testing.T, storage db.DB, height uint64, spec batchSpec) error {
@@ -1803,7 +1832,7 @@ func (m wmsg) encode() []byte {
 
 // contractMsg is a contract-emitted withdrawal of amount ZNN.
 func contractMsg(input uint64, outbox uint32, to types.Address, amount int64) wmsg {
-	return wmsg{source: deployTestHash(0x77), input: input, outbox: outbox, recipient: to, amount: big.NewInt(amount)}
+	return wmsg{source: testHash(0x77), input: input, outbox: outbox, recipient: to, amount: big.NewInt(amount)}
 }
 
 // refundMsg is a runtime-emitted refund (zero source contract).
@@ -2020,7 +2049,7 @@ func TestOutboxProofRoot_Rejects(t *testing.T) {
 	badSide[4] = 2
 	manySteps := make([][]byte, 33)
 	for i := range manySteps {
-		manySteps[i] = step(0, deployTestHash(byte(i)))
+		manySteps[i] = step(0, testHash(byte(i)))
 	}
 
 	for _, c := range []struct {
@@ -2064,7 +2093,7 @@ func TestOutboxProofRoot_Rejects(t *testing.T) {
 func TestOutboxProofRoot_CountBoundaries(t *testing.T) {
 	steps := make([][]byte, 32)
 	for i := range steps {
-		steps[i] = step(byte(i%2), deployTestHash(byte(i)))
+		steps[i] = step(byte(i%2), testHash(byte(i)))
 	}
 	if _, err := outboxProofRoot([]byte("leaf"), proofOf(32, steps...)); err != nil {
 		t.Fatalf("32 steps are read: %v", err)
@@ -2099,7 +2128,7 @@ func TestOutboxId(t *testing.T) {
 
 func TestDecodeOutboxWithdrawal_DecodesFields(t *testing.T) {
 	m := wmsg{
-		source: deployTestHash(0x55), input: 0x0102030405060708, outbox: 0x0A0B0C0D,
+		source: testHash(0x55), input: 0x0102030405060708, outbox: 0x0A0B0C0D,
 		recipient: relayRecipientA, asset: qsrAssetId(),
 		amount: new(big.Int).Lsh(big.NewInt(3), 130),
 	}
@@ -2473,7 +2502,7 @@ func TestRegisterWithdrawal_RefundAndContractTotalsAreSeparate(t *testing.T) {
 }
 
 func TestRegisterWithdrawal_TotalsArePerBatchAndAsset(t *testing.T) {
-	zeroCredit := wmsg{source: deployTestHash(0x77), input: 0, outbox: 0, recipient: relayRecipientA, amount: big.NewInt(100)}
+	zeroCredit := wmsg{source: testHash(0x77), input: 0, outbox: 0, recipient: relayRecipientA, amount: big.NewInt(100)}
 	f := newRelayFixture(t, 100, 500, zeroCredit)
 	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 0))
 
@@ -2841,13 +2870,11 @@ func TestInputMethods_MatchConformanceLeafFields(t *testing.T) {
 	one[31] = 1
 	two := make([]byte, 32)
 	two[31] = 2
-	metadata := elements[2][len(elements[2])-23:]
 	head := []leafField{{"input_kind", 1}, {"source_account_block_hash", 32}}
-	owner, err := types.BytesToAddress(fill(0x21, 20))
-	common.FailIfErr(t, err)
 
 	rows := []struct {
 		name   string
+		kind   int
 		method string
 		args   []interface{}
 		param  interface{}
@@ -2856,7 +2883,7 @@ func TestInputMethods_MatchConformanceLeafFields(t *testing.T) {
 		settle func(p interface{}) map[string][]byte
 	}{
 		{
-			name: "CallL2", method: definition.SettlementCallL2MethodName,
+			name: "CallL2", kind: 0, method: definition.SettlementCallL2MethodName,
 			args:  []interface{}{uint32(1), hashOf(0x11), uint64(100), []byte("call")},
 			param: new(SettlementCallL2Param),
 			tail:  []leafField{{"target_contract", 32}, {"plasma_limit", 8}, {"deposit_asset", 32}, {"deposit_amount", 32}, {"payload", -1}},
@@ -2867,7 +2894,7 @@ func TestInputMethods_MatchConformanceLeafFields(t *testing.T) {
 			},
 		},
 		{
-			name: "Deposit", method: definition.SettlementDepositMethodName,
+			name: "Deposit", kind: 1, method: definition.SettlementDepositMethodName,
 			args:  []interface{}{uint32(1), hashOf(0x13), uint64(200)},
 			param: new(SettlementDepositParam),
 			tail:  []leafField{{"target_contract", 32}, {"plasma_limit", 8}, {"deposit_asset", 32}, {"deposit_amount", 32}},
@@ -2878,57 +2905,7 @@ func TestInputMethods_MatchConformanceLeafFields(t *testing.T) {
 			},
 		},
 		{
-			name: "DeployContractStart", method: definition.SettlementDeployContractStartMethodName,
-			args:  []interface{}{uint32(1), hashOf(0x15), types.HexToHashPanic("3b552fdc9b613ed4cc2668f65e6ede473caa412b1506deb0706848e7613ffa4f"), uint64(4096), uint32(2), metadata},
-			param: new(SettlementDeployStartParam),
-			tail:  []leafField{{"code_hash", 32}, {"metadata_hash", 32}, {"total_size", 8}, {"chunk_count", 4}, {"metadata", -1}},
-			settle: func(p interface{}) map[string][]byte {
-				v := p.(*SettlementDeployStartParam)
-				return map[string][]byte{"code_hash": v.CodeHash.Bytes(), "metadata_hash": v.MetadataHash.Bytes(), "total_size": beUint64(v.TotalSize),
-					"chunk_count": beUint32(v.ChunkCount), "metadata": v.Metadata}
-			},
-		},
-		{
-			name: "DeployContractChunk", method: definition.SettlementDeployContractChunkMethodName,
-			args:  []interface{}{uint32(1), hashOf(0x18), uint32(0), hashOf(0x19), []byte{0x01}},
-			param: new(SettlementDeployChunkParam),
-			tail:  []leafField{{"code_hash", 32}, {"chunk_index", 4}, {"chunk_hash", 32}},
-			settle: func(p interface{}) map[string][]byte {
-				v := p.(*SettlementDeployChunkParam)
-				return map[string][]byte{"code_hash": v.CodeHash.Bytes(), "chunk_index": beUint32(v.ChunkIndex), "chunk_hash": v.ChunkHash.Bytes()}
-			},
-		},
-		{
-			name: "DeployContractFinalize", method: definition.SettlementDeployContractFinalizeMethodName,
-			args:  []interface{}{uint32(1), hashOf(0x1b)},
-			param: new(SettlementDeployFinalizeParam),
-			tail:  []leafField{{"code_hash", 32}},
-			settle: func(p interface{}) map[string][]byte {
-				return map[string][]byte{"code_hash": p.(*SettlementDeployFinalizeParam).CodeHash.Bytes()}
-			},
-		},
-		{
-			name: "UpgradeContract", method: definition.SettlementUpgradeContractMethodName,
-			args:  []interface{}{uint32(1), hashOf(0x1d), hashOf(0x1e)},
-			param: new(SettlementUpgradeContractParam),
-			tail:  []leafField{{"contract_id", 32}, {"new_code_hash", 32}},
-			settle: func(p interface{}) map[string][]byte {
-				v := p.(*SettlementUpgradeContractParam)
-				return map[string][]byte{"contract_id": v.ContractId.Bytes(), "new_code_hash": v.NewCodeHash.Bytes()}
-			},
-		},
-		{
-			name: "TransferContractOwnership", method: definition.SettlementTransferContractOwnershipMethodName,
-			args:  []interface{}{uint32(1), hashOf(0x20), owner},
-			param: new(SettlementTransferOwnershipParam),
-			tail:  []leafField{{"contract_id", 32}, {"new_owner", 20}},
-			settle: func(p interface{}) map[string][]byte {
-				v := p.(*SettlementTransferOwnershipParam)
-				return map[string][]byte{"contract_id": v.ContractId.Bytes(), "new_owner": v.NewOwner.Bytes()}
-			},
-		},
-		{
-			name: "BuyStorage", method: definition.SettlementBuyStorageMethodName,
+			name: "BuyStorage", kind: 7, method: definition.SettlementBuyStorageMethodName,
 			args:  []interface{}{uint32(1), hashOf(0x23), uint64(4096)},
 			param: new(SettlementBuyStorageParam),
 			tail:  []leafField{{"contract_id", 32}, {"bytes", 8}},
@@ -2938,11 +2915,9 @@ func TestInputMethods_MatchConformanceLeafFields(t *testing.T) {
 			},
 		},
 	}
-	if len(rows) != len(elements) {
-		t.Fatalf("expected %d rows, got %d", len(elements), len(rows))
-	}
 
-	for kind, row := range rows {
+	for _, row := range rows {
+		kind := row.kind
 		t.Run(row.name, func(t *testing.T) {
 			data, err := definition.ABISettlement.PackMethod(row.method, row.args...)
 			if err != nil {

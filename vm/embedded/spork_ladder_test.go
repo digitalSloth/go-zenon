@@ -119,7 +119,7 @@ func TestSporkVariantKey_LegacySporksFormTheReleasedLadder(t *testing.T) {
 			}
 			wantSettlementMethods := 0
 			if context.offchainExecution {
-				wantSettlementMethods = 21
+				wantSettlementMethods = 19
 			}
 			if settlementMethods != wantSettlementMethods {
 				t.Errorf("Settlement contract has %v methods, want %v", settlementMethods, wantSettlementMethods)

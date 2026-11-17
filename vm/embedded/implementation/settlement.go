@@ -1098,8 +1098,8 @@ func (p *SettlementRegisterExecutorMethod) ReceiveBlock(context vm_context.Accou
 // ============================================================================
 
 type SettlementPeripheryConfigParam struct {
-	ZnnPerByteOfBytecode *big.Int
-	ZnnPerByteOfState    *big.Int
+	ZnnPerByteOfPayload *big.Int
+	ZnnPerByteOfState   *big.Int
 }
 
 type SettlementSetPeripheryConfigMethod struct{ MethodName string }
@@ -1119,12 +1119,12 @@ func (p *SettlementSetPeripheryConfigMethod) ValidateSendBlock(block *nom.Accoun
 		return constants.ErrInvalidTokenOrAmount
 	}
 
-	if !constants.IsZnnPerByteOfBytecodeInBounds(param.ZnnPerByteOfBytecode) ||
+	if !constants.IsZnnPerByteOfPayloadInBounds(param.ZnnPerByteOfPayload) ||
 		!constants.IsZnnPerByteOfStateInBounds(param.ZnnPerByteOfState) {
 		return constants.ErrForbiddenParam
 	}
 
-	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, param.ZnnPerByteOfBytecode, param.ZnnPerByteOfState)
+	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, param.ZnnPerByteOfPayload, param.ZnnPerByteOfState)
 	return err
 }
 func (p *SettlementSetPeripheryConfigMethod) ReceiveBlock(context vm_context.AccountVmContext, sendBlock *nom.AccountBlock) ([]*nom.AccountBlock, error) {
@@ -1142,7 +1142,7 @@ func (p *SettlementSetPeripheryConfigMethod) ReceiveBlock(context vm_context.Acc
 	}
 
 	paramsHash := crypto.Hash(
-		common.BigIntToBytes(param.ZnnPerByteOfBytecode),
+		common.BigIntToBytes(param.ZnnPerByteOfPayload),
 		common.BigIntToBytes(param.ZnnPerByteOfState),
 	)
 	timeChallengeInfo, err := TimeChallenge(context, p.MethodName, paramsHash, constants.MinSoftDelay)
@@ -1155,8 +1155,8 @@ func (p *SettlementSetPeripheryConfigMethod) ReceiveBlock(context vm_context.Acc
 	}
 
 	config := &definition.PeripheryConfig{
-		ZnnPerByteOfBytecode: param.ZnnPerByteOfBytecode,
-		ZnnPerByteOfState:    param.ZnnPerByteOfState,
+		ZnnPerByteOfPayload: param.ZnnPerByteOfPayload,
+		ZnnPerByteOfState:   param.ZnnPerByteOfState,
 	}
 	common.DealWithErr(config.Save(context.Storage()))
 	return nil, nil
@@ -2094,36 +2094,36 @@ func (p *SettlementRelayMessageMethod) ReceiveBlock(context vm_context.AccountVm
 }
 
 // ============================================================================
-// Deploy
+// Chunked input
 // ============================================================================
 
-// getLiveDeployRecord returns the pending deploy record of
-// (domainId, deployer, codeHash). A record is live for exactly
-// constants.DeploymentExpiryWindow heights from its start height. An
+// getLiveChunkedInputRecord returns the pending chunked-input record of
+// (domainId, caller, payloadHash). A record is live for exactly
+// constants.ChunkedInputExpiryWindow heights from its start height. An
 // absent or expired record returns ErrDataNonExistent.
-func getLiveDeployRecord(storage db.DB, domainId uint32, deployer types.Address, codeHash types.Hash, height uint64) (*definition.DeployRecord, error) {
-	record, err := definition.GetDeployRecord(storage, domainId, deployer, codeHash)
+func getLiveChunkedInputRecord(storage db.DB, domainId uint32, caller types.Address, payloadHash types.Hash, height uint64) (*definition.ChunkedInputRecord, error) {
+	record, err := definition.GetChunkedInputRecord(storage, domainId, caller, payloadHash)
 	if err != nil {
 		return nil, err
 	}
-	if deployExpired(record.StartHeight, height) {
+	if chunkedInputExpired(record.StartHeight, height) {
 		return nil, constants.ErrDataNonExistent
 	}
 	return record, nil
 }
 
-// deployExpired reports whether an attempt started at startHeight is
-// expired at height.
-func deployExpired(startHeight, height uint64) bool {
-	return height >= startHeight+constants.DeploymentExpiryWindow
+// chunkedInputExpired reports whether an attempt started at startHeight
+// is expired at height.
+func chunkedInputExpired(startHeight, height uint64) bool {
+	return height >= startHeight+constants.ChunkedInputExpiryWindow
 }
 
-// consumeDeployRecord returns and deletes the live deploy record of
-// (domainId, caller, codeHash). It deletes the header and every chunk
-// entry of the attempt. It returns ErrForbiddenParam, and keeps both,
-// while a chunk is missing.
-func consumeDeployRecord(storage db.DB, domainId uint32, caller types.Address, codeHash types.Hash, height uint64) (*definition.DeployRecord, error) {
-	record, err := getLiveDeployRecord(storage, domainId, caller, codeHash, height)
+// consumeChunkedInputRecord returns and deletes the live chunked-input
+// record of (domainId, caller, payloadHash). It deletes the header and
+// every chunk entry of the attempt. It returns ErrForbiddenParam, and
+// keeps both, while a chunk is missing.
+func consumeChunkedInputRecord(storage db.DB, domainId uint32, caller types.Address, payloadHash types.Hash, height uint64) (*definition.ChunkedInputRecord, error) {
+	record, err := getLiveChunkedInputRecord(storage, domainId, caller, payloadHash, height)
 	if err != nil {
 		return nil, err
 	}
@@ -2133,32 +2133,33 @@ func consumeDeployRecord(storage db.DB, domainId uint32, caller types.Address, c
 	if err := record.Delete(storage); err != nil {
 		return nil, err
 	}
-	if err := definition.DeleteDeployChunks(storage, record.DeployRecordKey, record.StartHeight); err != nil {
+	if err := definition.DeleteChunkedInputChunks(storage, record.ChunkedInputRecordKey, record.StartHeight); err != nil {
 		return nil, err
 	}
 	return record, nil
 }
 
-// sweepExpiredDeployStarts pops at most constants.MaxDeploySweepPerStart
-// expired entries from the head of the start queue. For each it deletes
-// the attempt's chunk entries and, when the stored header belongs to the
-// same attempt, the header. It stops at the first unexpired entry.
-func sweepExpiredDeployStarts(storage db.DB, height uint64) error {
-	for i := 0; i < constants.MaxDeploySweepPerStart; i++ {
-		entry, err := definition.PeekDeployStart(storage)
+// sweepExpiredChunkedInputStarts pops at most
+// constants.MaxChunkSweepPerStart expired entries from the head of the
+// start queue. For each it deletes the attempt's chunk entries and, when
+// the stored header belongs to the same attempt, the header. It stops at
+// the first unexpired entry.
+func sweepExpiredChunkedInputStarts(storage db.DB, height uint64) error {
+	for i := 0; i < constants.MaxChunkSweepPerStart; i++ {
+		entry, err := definition.PeekChunkedInputStart(storage)
 		if err == constants.ErrDataNonExistent {
 			return nil
 		} else if err != nil {
 			return err
 		}
-		if !deployExpired(entry.StartHeight, height) {
+		if !chunkedInputExpired(entry.StartHeight, height) {
 			return nil
 		}
-		key := definition.DeployRecordKey{DomainId: entry.DomainId, Deployer: entry.Deployer, CodeHash: entry.CodeHash}
-		if err := definition.DeleteDeployChunks(storage, key, entry.StartHeight); err != nil {
+		key := definition.ChunkedInputRecordKey{DomainId: entry.DomainId, Caller: entry.Caller, PayloadHash: entry.PayloadHash}
+		if err := definition.DeleteChunkedInputChunks(storage, key, entry.StartHeight); err != nil {
 			return err
 		}
-		record, err := definition.GetDeployRecord(storage, entry.DomainId, entry.Deployer, entry.CodeHash)
+		record, err := definition.GetChunkedInputRecord(storage, entry.DomainId, entry.Caller, entry.PayloadHash)
 		if err == nil {
 			if record.StartHeight == entry.StartHeight {
 				if err := record.Delete(storage); err != nil {
@@ -2168,24 +2169,24 @@ func sweepExpiredDeployStarts(storage db.DB, height uint64) error {
 		} else if err != constants.ErrDataNonExistent {
 			return err
 		}
-		if _, err := definition.DequeueDeployStart(storage); err != nil {
+		if _, err := definition.DequeueChunkedInputStart(storage); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// chargeBytecodeFee checks that sendBlock pays exactly
-// totalSize * ZnnPerByteOfBytecode in ZNN, adds the fee to
+// chargePayloadFee checks that sendBlock pays exactly
+// totalSize * ZnnPerByteOfPayload in ZNN, adds the fee to
 // TotalFeesCollected and returns it. It never touches the conservation
 // counters. It returns ErrDataNonExistent when no Periphery config is
 // stored.
-func chargeBytecodeFee(storage db.DB, totalSize uint64, sendBlock *nom.AccountBlock) (*big.Int, error) {
+func chargePayloadFee(storage db.DB, totalSize uint64, sendBlock *nom.AccountBlock) (*big.Int, error) {
 	config, err := definition.GetPeripheryConfig(storage)
 	if err != nil {
 		return nil, err
 	}
-	fee := new(big.Int).Mul(new(big.Int).SetUint64(totalSize), config.ZnnPerByteOfBytecode)
+	fee := new(big.Int).Mul(new(big.Int).SetUint64(totalSize), config.ZnnPerByteOfPayload)
 	if err := collectFee(storage, fee, sendBlock); err != nil {
 		return nil, err
 	}
@@ -2206,38 +2207,39 @@ func collectFee(storage db.DB, fee *big.Int, sendBlock *nom.AccountBlock) error 
 	return counters.Save(storage)
 }
 
-type SettlementDeployStartParam struct {
-	DomainId     uint32
-	CodeHash     types.Hash
-	MetadataHash types.Hash
-	TotalSize    uint64
-	ChunkCount   uint32
-	Metadata     []byte
+type SettlementChunkedInputStartParam struct {
+	DomainId       uint32
+	TargetContract types.Hash
+	PlasmaLimit    uint64
+	PayloadHash    types.Hash
+	TotalSize      uint64
+	ChunkCount     uint32
 }
 
-type SettlementDeployChunkParam struct {
-	DomainId   uint32
-	CodeHash   types.Hash
-	ChunkIndex uint32
-	ChunkHash  types.Hash
-	ChunkData  []byte
+type SettlementChunkedInputChunkParam struct {
+	DomainId    uint32
+	PayloadHash types.Hash
+	ChunkIndex  uint32
+	ChunkHash   types.Hash
+	ChunkData   []byte
 }
 
-type SettlementDeployFinalizeParam struct {
-	DomainId uint32
-	CodeHash types.Hash
+type SettlementChunkedInputFinalizeParam struct {
+	DomainId    uint32
+	PayloadHash types.Hash
 }
 
-// SettlementDeployContractStartMethod first sweeps expired starts, then
-// opens a pending deploy record for the sender.
-type SettlementDeployContractStartMethod struct{ MethodName string }
+// SettlementChunkedInputStartMethod first sweeps expired starts, then
+// opens a pending chunked-input record for the sender; it is not an
+// input.
+type SettlementChunkedInputStartMethod struct{ MethodName string }
 
-func (p *SettlementDeployContractStartMethod) GetPlasma(plasmaTable *constants.PlasmaTable) (uint64, error) {
+func (p *SettlementChunkedInputStartMethod) GetPlasma(plasmaTable *constants.PlasmaTable) (uint64, error) {
 	return plasmaTable.EmbeddedSimple, nil
 }
-func (p *SettlementDeployContractStartMethod) ValidateSendBlock(block *nom.AccountBlock) error {
+func (p *SettlementChunkedInputStartMethod) ValidateSendBlock(block *nom.AccountBlock) error {
 	var err error
-	param := new(SettlementDeployStartParam)
+	param := new(SettlementChunkedInputStartParam)
 
 	if err := definition.ABISettlement.UnpackMethod(param, p.MethodName, block.Data); err != nil {
 		return constants.ErrUnpackError
@@ -2246,32 +2248,39 @@ func (p *SettlementDeployContractStartMethod) ValidateSendBlock(block *nom.Accou
 	if block.Amount.Sign() != 0 {
 		return constants.ErrInvalidTokenOrAmount
 	}
-	if len(param.Metadata) > constants.MaxContractMetadataSize || types.NewHash(param.Metadata) != param.MetadataHash {
+	if param.TotalSize == 0 || param.TotalSize > math.MaxUint32 {
 		return constants.ErrForbiddenParam
 	}
-	if param.TotalSize == 0 || param.TotalSize > constants.MaxCodeSize {
+	if uint64(param.ChunkCount) != (param.TotalSize+constants.MaxChunkData-1)/constants.MaxChunkData {
 		return constants.ErrForbiddenParam
 	}
-	if uint64(param.ChunkCount) != (param.TotalSize+constants.MaxDeployChunkData-1)/constants.MaxDeployChunkData ||
-		param.ChunkCount > constants.MaxChunkCount {
+	if !constants.IsInputGasInBounds(param.PlasmaLimit) {
 		return constants.ErrForbiddenParam
 	}
 
-	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, param.DomainId, param.CodeHash, param.MetadataHash, param.TotalSize, param.ChunkCount, param.Metadata)
+	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, param.DomainId, param.TargetContract, param.PlasmaLimit, param.PayloadHash, param.TotalSize, param.ChunkCount)
 	return err
 }
-func (p *SettlementDeployContractStartMethod) ReceiveBlock(context vm_context.AccountVmContext, sendBlock *nom.AccountBlock) ([]*nom.AccountBlock, error) {
+func (p *SettlementChunkedInputStartMethod) ReceiveBlock(context vm_context.AccountVmContext, sendBlock *nom.AccountBlock) ([]*nom.AccountBlock, error) {
 	if err := p.ValidateSendBlock(sendBlock); err != nil {
 		return nil, err
 	}
 
-	param := new(SettlementDeployStartParam)
+	param := new(SettlementChunkedInputStartParam)
 	if err := definition.ABISettlement.UnpackMethod(param, p.MethodName, sendBlock.Data); err != nil {
 		return nil, err
 	}
 
-	if _, err := getInputDomain(context, param.DomainId); err != nil {
+	domain, err := getInputDomain(context, param.DomainId)
+	if err != nil {
 		return nil, err
+	}
+	runtimeConfig, err := definition.DecodeRuntimeConfig(domain.RuntimeConfig)
+	if err != nil {
+		return nil, err
+	}
+	if param.TotalSize > uint64(runtimeConfig.MaxChunkedPayload) || param.PlasmaLimit > runtimeConfig.MaxInputGas {
+		return nil, constants.ErrForbiddenParam
 	}
 
 	frontier, err := context.GetFrontierMomentum()
@@ -2279,51 +2288,49 @@ func (p *SettlementDeployContractStartMethod) ReceiveBlock(context vm_context.Ac
 		return nil, err
 	}
 	storage := context.Storage()
-	if _, err := getLiveDeployRecord(storage, param.DomainId, sendBlock.Address, param.CodeHash, frontier.Height); err == nil {
+	if _, err := getLiveChunkedInputRecord(storage, param.DomainId, sendBlock.Address, param.PayloadHash, frontier.Height); err == nil {
 		return nil, constants.ErrForbiddenParam
 	} else if err != constants.ErrDataNonExistent {
 		return nil, err
 	}
 
-	if err := sweepExpiredDeployStarts(storage, frontier.Height); err != nil {
+	if err := sweepExpiredChunkedInputStarts(storage, frontier.Height); err != nil {
 		return nil, err
 	}
 
-	record := &definition.DeployRecord{
-		DeployRecordKey: definition.DeployRecordKey{DomainId: param.DomainId, Deployer: sendBlock.Address, CodeHash: param.CodeHash},
-		MetadataHash:    param.MetadataHash,
-		TotalSize:       param.TotalSize,
-		ChunkCount:      param.ChunkCount,
-		StartHeight:     frontier.Height,
-		ReceivedCount:   0,
+	record := &definition.ChunkedInputRecord{
+		ChunkedInputRecordKey: definition.ChunkedInputRecordKey{DomainId: param.DomainId, Caller: sendBlock.Address, PayloadHash: param.PayloadHash},
+		TargetContract:        param.TargetContract,
+		PlasmaLimit:           param.PlasmaLimit,
+		TotalSize:             param.TotalSize,
+		ChunkCount:            param.ChunkCount,
+		StartHeight:           frontier.Height,
+		ReceivedCount:         0,
 	}
 	if err := record.Save(storage); err != nil {
 		return nil, err
 	}
-	if err := definition.EnqueueDeployStart(storage, &definition.DeployStartQueueEntry{
+	if err := definition.EnqueueChunkedInputStart(storage, &definition.ChunkedInputStartQueueEntry{
 		DomainId:    param.DomainId,
-		Deployer:    sendBlock.Address,
-		CodeHash:    param.CodeHash,
+		Caller:      sendBlock.Address,
+		PayloadHash: param.PayloadHash,
 		StartHeight: frontier.Height,
 	}); err != nil {
-		return nil, err
-	}
-	if err := admitInput(storage, param.DomainId, sendBlock.Hash, types.ZeroHash, nil, nil); err != nil {
 		return nil, err
 	}
 	return nil, nil
 }
 
-// SettlementDeployContractChunkMethod stores one chunk-hash entry for the
-// sender's pending deploy record.
-type SettlementDeployContractChunkMethod struct{ MethodName string }
+// SettlementChunkedInputChunkMethod stores one chunk-hash entry for the
+// sender's pending chunked-input record; it is not an input.
+type SettlementChunkedInputChunkMethod struct{ MethodName string }
 
-func (p *SettlementDeployContractChunkMethod) GetPlasma(plasmaTable *constants.PlasmaTable) (uint64, error) {
+func (p *SettlementChunkedInputChunkMethod) GetPlasma(plasmaTable *constants.PlasmaTable) (uint64, error) {
 	return plasmaTable.EmbeddedSimple, nil
 }
-func (p *SettlementDeployContractChunkMethod) ValidateSendBlock(block *nom.AccountBlock) error {
+func (p *SettlementChunkedInputChunkMethod) ValidateSendBlock(block *nom.AccountBlock) error {
 	var err error
-	param := new(SettlementDeployChunkParam)
+	param := new(SettlementChunkedInputChunkParam)
 
 	if err := definition.ABISettlement.UnpackMethod(param, p.MethodName, block.Data); err != nil {
 		return constants.ErrUnpackError
@@ -2332,19 +2339,19 @@ func (p *SettlementDeployContractChunkMethod) ValidateSendBlock(block *nom.Accou
 	if block.Amount.Sign() != 0 {
 		return constants.ErrInvalidTokenOrAmount
 	}
-	if len(param.ChunkData) == 0 || len(param.ChunkData) > constants.MaxDeployChunkData || types.NewHash(param.ChunkData) != param.ChunkHash {
+	if len(param.ChunkData) == 0 || len(param.ChunkData) > constants.MaxChunkData || types.NewHash(param.ChunkData) != param.ChunkHash {
 		return constants.ErrForbiddenParam
 	}
 
-	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, param.DomainId, param.CodeHash, param.ChunkIndex, param.ChunkHash, param.ChunkData)
+	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, param.DomainId, param.PayloadHash, param.ChunkIndex, param.ChunkHash, param.ChunkData)
 	return err
 }
-func (p *SettlementDeployContractChunkMethod) ReceiveBlock(context vm_context.AccountVmContext, sendBlock *nom.AccountBlock) ([]*nom.AccountBlock, error) {
+func (p *SettlementChunkedInputChunkMethod) ReceiveBlock(context vm_context.AccountVmContext, sendBlock *nom.AccountBlock) ([]*nom.AccountBlock, error) {
 	if err := p.ValidateSendBlock(sendBlock); err != nil {
 		return nil, err
 	}
 
-	param := new(SettlementDeployChunkParam)
+	param := new(SettlementChunkedInputChunkParam)
 	if err := definition.ABISettlement.UnpackMethod(param, p.MethodName, sendBlock.Data); err != nil {
 		return nil, err
 	}
@@ -2358,7 +2365,7 @@ func (p *SettlementDeployContractChunkMethod) ReceiveBlock(context vm_context.Ac
 		return nil, err
 	}
 	storage := context.Storage()
-	record, err := getLiveDeployRecord(storage, param.DomainId, sendBlock.Address, param.CodeHash, frontier.Height)
+	record, err := getLiveChunkedInputRecord(storage, param.DomainId, sendBlock.Address, param.PayloadHash, frontier.Height)
 	if err != nil {
 		return nil, err
 	}
@@ -2366,43 +2373,40 @@ func (p *SettlementDeployContractChunkMethod) ReceiveBlock(context vm_context.Ac
 	if param.ChunkIndex >= record.ChunkCount {
 		return nil, constants.ErrForbiddenParam
 	}
-	expected := uint64(constants.MaxDeployChunkData)
+	expected := uint64(constants.MaxChunkData)
 	if param.ChunkIndex == record.ChunkCount-1 {
-		expected = record.TotalSize - uint64(record.ChunkCount-1)*constants.MaxDeployChunkData
+		expected = record.TotalSize - uint64(record.ChunkCount-1)*constants.MaxChunkData
 	}
 	if uint64(len(param.ChunkData)) != expected {
 		return nil, constants.ErrForbiddenParam
 	}
 
-	chunkKey := definition.DeployChunkKey{DeployRecordKey: record.DeployRecordKey, StartHeight: record.StartHeight, ChunkIndex: param.ChunkIndex}
-	if _, err := definition.GetDeployChunk(storage, chunkKey); err == nil {
+	chunkKey := definition.ChunkedInputChunkKey{ChunkedInputRecordKey: record.ChunkedInputRecordKey, StartHeight: record.StartHeight, ChunkIndex: param.ChunkIndex}
+	if _, err := definition.GetChunkedInputChunk(storage, chunkKey); err == nil {
 		return nil, constants.ErrForbiddenParam
 	} else if err != constants.ErrDataNonExistent {
 		return nil, err
 	}
-	if err := (&definition.DeployChunk{DeployChunkKey: chunkKey, ChunkHash: param.ChunkHash}).Save(storage); err != nil {
+	if err := (&definition.ChunkedInputChunk{ChunkedInputChunkKey: chunkKey, ChunkHash: param.ChunkHash}).Save(storage); err != nil {
 		return nil, err
 	}
 	record.ReceivedCount++
 	if err := record.Save(storage); err != nil {
 		return nil, err
 	}
-	if err := admitInput(storage, param.DomainId, sendBlock.Hash, types.ZeroHash, nil, nil); err != nil {
-		return nil, err
-	}
 	return nil, nil
 }
 
-// SettlementDeployContractFinalizeMethod consumes the sender's complete
-// deploy record and charges the bytecode fee.
-type SettlementDeployContractFinalizeMethod struct{ MethodName string }
+// SettlementChunkedInputFinalizeMethod consumes the sender's complete
+// chunked-input record, charges the payload fee and admits the input.
+type SettlementChunkedInputFinalizeMethod struct{ MethodName string }
 
-func (p *SettlementDeployContractFinalizeMethod) GetPlasma(plasmaTable *constants.PlasmaTable) (uint64, error) {
+func (p *SettlementChunkedInputFinalizeMethod) GetPlasma(plasmaTable *constants.PlasmaTable) (uint64, error) {
 	return plasmaTable.EmbeddedSimple, nil
 }
-func (p *SettlementDeployContractFinalizeMethod) ValidateSendBlock(block *nom.AccountBlock) error {
+func (p *SettlementChunkedInputFinalizeMethod) ValidateSendBlock(block *nom.AccountBlock) error {
 	var err error
-	param := new(SettlementDeployFinalizeParam)
+	param := new(SettlementChunkedInputFinalizeParam)
 
 	if err := definition.ABISettlement.UnpackMethod(param, p.MethodName, block.Data); err != nil {
 		return constants.ErrUnpackError
@@ -2412,45 +2416,49 @@ func (p *SettlementDeployContractFinalizeMethod) ValidateSendBlock(block *nom.Ac
 		return constants.ErrInvalidTokenOrAmount
 	}
 
-	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, param.DomainId, param.CodeHash)
+	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, param.DomainId, param.PayloadHash)
 	return err
 }
 
-func (p *SettlementDeployContractFinalizeMethod) ReceiveBlock(context vm_context.AccountVmContext, sendBlock *nom.AccountBlock) ([]*nom.AccountBlock, error) {
+// ReceiveBlock deletes the record before it charges the fee. When a
+// bound, the fee check or admission fails, the VM rollback restores the
+// record and discards every write.
+func (p *SettlementChunkedInputFinalizeMethod) ReceiveBlock(context vm_context.AccountVmContext, sendBlock *nom.AccountBlock) ([]*nom.AccountBlock, error) {
 	if err := p.ValidateSendBlock(sendBlock); err != nil {
 		return nil, err
 	}
 
-	param := new(SettlementDeployFinalizeParam)
+	param := new(SettlementChunkedInputFinalizeParam)
 	if err := definition.ABISettlement.UnpackMethod(param, p.MethodName, sendBlock.Data); err != nil {
 		return nil, err
 	}
 
-	return nil, finalizeDeployRecord(context, sendBlock, param.DomainId, param.CodeHash)
-}
-
-// finalizeDeployRecord deletes the deploy record before it charges the
-// fee. When the fee check or admission fails, the VM rollback restores
-// the record and discards every write.
-func finalizeDeployRecord(context vm_context.AccountVmContext, sendBlock *nom.AccountBlock, domainId uint32, codeHash types.Hash) error {
-	if _, err := getInputDomain(context, domainId); err != nil {
-		return err
+	domain, err := getInputDomain(context, param.DomainId)
+	if err != nil {
+		return nil, err
+	}
+	runtimeConfig, err := definition.DecodeRuntimeConfig(domain.RuntimeConfig)
+	if err != nil {
+		return nil, err
 	}
 
 	frontier, err := context.GetFrontierMomentum()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	storage := context.Storage()
-	record, err := consumeDeployRecord(storage, domainId, sendBlock.Address, codeHash, frontier.Height)
+	record, err := consumeChunkedInputRecord(storage, param.DomainId, sendBlock.Address, param.PayloadHash, frontier.Height)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	fee, err := chargeBytecodeFee(storage, record.TotalSize, sendBlock)
+	if record.PlasmaLimit > runtimeConfig.MaxInputGas || record.TotalSize > uint64(runtimeConfig.MaxChunkedPayload) {
+		return nil, constants.ErrForbiddenParam
+	}
+	fee, err := chargePayloadFee(storage, record.TotalSize, sendBlock)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return admitInput(storage, domainId, sendBlock.Hash, types.ZeroHash, nil, fee)
+	return nil, admitInput(storage, param.DomainId, sendBlock.Hash, types.ZeroHash, nil, fee)
 }
 
 type SettlementCallL2Param struct {
@@ -2458,16 +2466,6 @@ type SettlementCallL2Param struct {
 	TargetContract types.Hash
 	PlasmaLimit    uint64
 	Payload        []byte
-}
-type SettlementUpgradeContractParam struct {
-	DomainId    uint32
-	ContractId  types.Hash
-	NewCodeHash types.Hash
-}
-type SettlementTransferOwnershipParam struct {
-	DomainId   uint32
-	ContractId types.Hash
-	NewOwner   types.Address
 }
 type SettlementBuyStorageParam struct {
 	DomainId   uint32
@@ -2528,82 +2526,6 @@ func (p *SettlementCallL2Method) ReceiveBlock(context vm_context.AccountVmContex
 		return nil, admitInput(storage, param.DomainId, sendBlock.Hash, assetId, sendBlock.Amount, nil)
 	}
 	return nil, admitInput(storage, param.DomainId, sendBlock.Hash, types.ZeroHash, nil, nil)
-}
-
-// SettlementUpgradeContractMethod consumes the sender's complete deploy
-// record for the new code hash and charges the bytecode fee.
-type SettlementUpgradeContractMethod struct{ MethodName string }
-
-func (p *SettlementUpgradeContractMethod) GetPlasma(plasmaTable *constants.PlasmaTable) (uint64, error) {
-	return plasmaTable.EmbeddedSimple, nil
-}
-func (p *SettlementUpgradeContractMethod) ValidateSendBlock(block *nom.AccountBlock) error {
-	var err error
-	param := new(SettlementUpgradeContractParam)
-
-	if err := definition.ABISettlement.UnpackMethod(param, p.MethodName, block.Data); err != nil {
-		return constants.ErrUnpackError
-	}
-
-	if block.TokenStandard != types.ZnnTokenStandard || block.Amount.Sign() <= 0 {
-		return constants.ErrInvalidTokenOrAmount
-	}
-
-	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, param.DomainId, param.ContractId, param.NewCodeHash)
-	return err
-}
-
-// ReceiveBlock follows the same record-then-fee order as
-// DeployContractFinalize.
-func (p *SettlementUpgradeContractMethod) ReceiveBlock(context vm_context.AccountVmContext, sendBlock *nom.AccountBlock) ([]*nom.AccountBlock, error) {
-	if err := p.ValidateSendBlock(sendBlock); err != nil {
-		return nil, err
-	}
-
-	param := new(SettlementUpgradeContractParam)
-	if err := definition.ABISettlement.UnpackMethod(param, p.MethodName, sendBlock.Data); err != nil {
-		return nil, err
-	}
-
-	return nil, finalizeDeployRecord(context, sendBlock, param.DomainId, param.NewCodeHash)
-}
-
-// SettlementTransferContractOwnershipMethod records an ownership
-// transfer as an input. A zero new owner renounces ownership.
-type SettlementTransferContractOwnershipMethod struct{ MethodName string }
-
-func (p *SettlementTransferContractOwnershipMethod) GetPlasma(plasmaTable *constants.PlasmaTable) (uint64, error) {
-	return plasmaTable.EmbeddedSimple, nil
-}
-func (p *SettlementTransferContractOwnershipMethod) ValidateSendBlock(block *nom.AccountBlock) error {
-	var err error
-	param := new(SettlementTransferOwnershipParam)
-
-	if err := definition.ABISettlement.UnpackMethod(param, p.MethodName, block.Data); err != nil {
-		return constants.ErrUnpackError
-	}
-
-	if block.Amount.Sign() != 0 {
-		return constants.ErrInvalidTokenOrAmount
-	}
-
-	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, param.DomainId, param.ContractId, param.NewOwner)
-	return err
-}
-func (p *SettlementTransferContractOwnershipMethod) ReceiveBlock(context vm_context.AccountVmContext, sendBlock *nom.AccountBlock) ([]*nom.AccountBlock, error) {
-	if err := p.ValidateSendBlock(sendBlock); err != nil {
-		return nil, err
-	}
-
-	param := new(SettlementTransferOwnershipParam)
-	if err := definition.ABISettlement.UnpackMethod(param, p.MethodName, sendBlock.Data); err != nil {
-		return nil, err
-	}
-
-	if _, err := getInputDomain(context, param.DomainId); err != nil {
-		return nil, err
-	}
-	return nil, admitInput(context.Storage(), param.DomainId, sendBlock.Hash, types.ZeroHash, nil, nil)
 }
 
 // SettlementBuyStorageMethod charges the per-byte state fee and records

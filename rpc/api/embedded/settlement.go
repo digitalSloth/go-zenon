@@ -95,11 +95,12 @@ type SettlementBatch struct {
 	IsFinalized       bool       `json:"isFinalized"`
 }
 
-type SettlementDeployRecord struct {
+type SettlementChunkedInputRecord struct {
 	DomainId        uint32        `json:"domainId"`
-	Deployer        types.Address `json:"deployer"`
-	CodeHash        types.Hash    `json:"codeHash"`
-	MetadataHash    types.Hash    `json:"metadataHash"`
+	Caller          types.Address `json:"caller"`
+	PayloadHash     types.Hash    `json:"payloadHash"`
+	TargetContract  types.Hash    `json:"targetContract"`
+	PlasmaLimit     uint64        `json:"plasmaLimit"`
 	TotalSize       uint64        `json:"totalSize"`
 	ChunkCount      uint32        `json:"chunkCount"`
 	StartHeight     uint64        `json:"startHeight"`
@@ -114,8 +115,8 @@ type SettlementPauseInfo struct {
 }
 
 type SettlementPeripheryConfig struct {
-	ZnnPerByteOfBytecode string `json:"znnPerByteOfBytecode"`
-	ZnnPerByteOfState    string `json:"znnPerByteOfState"`
+	ZnnPerByteOfPayload string `json:"znnPerByteOfPayload"`
+	ZnnPerByteOfState   string `json:"znnPerByteOfState"`
 }
 
 type SettlementExecutor struct {
@@ -185,9 +186,9 @@ type SettlementBatchList struct {
 	List  []*SettlementBatch `json:"list"`
 }
 
-type SettlementDeployRecordList struct {
-	Count int                       `json:"count"`
-	List  []*SettlementDeployRecord `json:"list"`
+type SettlementChunkedInputRecordList struct {
+	Count int                             `json:"count"`
+	List  []*SettlementChunkedInputRecord `json:"list"`
 }
 
 type SettlementExecutorList struct {
@@ -284,21 +285,21 @@ func (a *SettlementApi) GetBatches(domainId, pageIndex, pageSize uint32) (*Settl
 	return &SettlementBatchList{Count: int(count), List: list}, nil
 }
 
-func (a *SettlementApi) GetDeployRecord(domainId uint32, deployer types.Address, codeHash types.Hash) (*SettlementDeployRecord, error) {
+func (a *SettlementApi) GetChunkedInputRecord(domainId uint32, caller types.Address, payloadHash types.Hash) (*SettlementChunkedInputRecord, error) {
 	frontier, context, err := api.GetFrontierContext(a.chain, types.SettlementContract)
 	if err != nil {
 		return nil, err
 	}
-	record, err := definition.GetDeployRecord(context.Storage(), domainId, deployer, codeHash)
+	record, err := definition.GetChunkedInputRecord(context.Storage(), domainId, caller, payloadHash)
 	if err == constants.ErrDataNonExistent {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
 	}
-	return toSettlementDeployRecord(record, frontier.Height), nil
+	return toSettlementChunkedInputRecord(record, frontier.Height), nil
 }
 
-func (a *SettlementApi) GetDeployRecordsByDeployer(domainId uint32, deployer types.Address, pageIndex, pageSize uint32) (*SettlementDeployRecordList, error) {
+func (a *SettlementApi) GetChunkedInputRecordsByCaller(domainId uint32, caller types.Address, pageIndex, pageSize uint32) (*SettlementChunkedInputRecordList, error) {
 	if pageSize > api.RpcMaxPageSize {
 		return nil, api.ErrPageSizeParamTooBig
 	}
@@ -306,16 +307,16 @@ func (a *SettlementApi) GetDeployRecordsByDeployer(domainId uint32, deployer typ
 	if err != nil {
 		return nil, err
 	}
-	records, err := definition.GetDeployRecordsByDeployer(context.Storage(), domainId, deployer)
+	records, err := definition.GetChunkedInputRecordsByCaller(context.Storage(), domainId, caller)
 	if err != nil {
 		return nil, err
 	}
 	start, end := api.GetRange(pageIndex, pageSize, uint32(len(records)))
-	list := make([]*SettlementDeployRecord, 0)
+	list := make([]*SettlementChunkedInputRecord, 0)
 	for _, record := range records[start:end] {
-		list = append(list, toSettlementDeployRecord(record, frontier.Height))
+		list = append(list, toSettlementChunkedInputRecord(record, frontier.Height))
 	}
-	return &SettlementDeployRecordList{Count: len(records), List: list}, nil
+	return &SettlementChunkedInputRecordList{Count: len(records), List: list}, nil
 }
 
 func (a *SettlementApi) GetPauseState() (*SettlementPauseInfo, error) {
@@ -358,8 +359,8 @@ func (a *SettlementApi) GetPeripheryConfig() (*SettlementPeripheryConfig, error)
 		return nil, err
 	}
 	return &SettlementPeripheryConfig{
-		ZnnPerByteOfBytecode: config.ZnnPerByteOfBytecode.String(),
-		ZnnPerByteOfState:    config.ZnnPerByteOfState.String(),
+		ZnnPerByteOfPayload: config.ZnnPerByteOfPayload.String(),
+		ZnnPerByteOfState:   config.ZnnPerByteOfState.String(),
 	}, nil
 }
 
@@ -595,16 +596,17 @@ func toSettlementBatch(entry *definition.BatchEntry, height uint64) *SettlementB
 	}
 }
 
-// toSettlementDeployRecord applies the same expiry rule as the deploy
-// handlers: a record expires once the height reaches StartHeight plus
-// constants.DeploymentExpiryWindow.
-func toSettlementDeployRecord(record *definition.DeployRecord, height uint64) *SettlementDeployRecord {
-	expiresAt := record.StartHeight + constants.DeploymentExpiryWindow
-	return &SettlementDeployRecord{
+// toSettlementChunkedInputRecord applies the same expiry rule as the
+// chunked-input handlers: a record expires once the height reaches
+// StartHeight plus constants.ChunkedInputExpiryWindow.
+func toSettlementChunkedInputRecord(record *definition.ChunkedInputRecord, height uint64) *SettlementChunkedInputRecord {
+	expiresAt := record.StartHeight + constants.ChunkedInputExpiryWindow
+	return &SettlementChunkedInputRecord{
 		DomainId:        record.DomainId,
-		Deployer:        record.Deployer,
-		CodeHash:        record.CodeHash,
-		MetadataHash:    record.MetadataHash,
+		Caller:          record.Caller,
+		PayloadHash:     record.PayloadHash,
+		TargetContract:  record.TargetContract,
+		PlasmaLimit:     record.PlasmaLimit,
 		TotalSize:       record.TotalSize,
 		ChunkCount:      record.ChunkCount,
 		StartHeight:     record.StartHeight,
