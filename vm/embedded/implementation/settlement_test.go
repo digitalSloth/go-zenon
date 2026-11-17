@@ -529,16 +529,18 @@ func TestActiveExecutorPillar(t *testing.T) {
 		PillarName: "pillar-a", ExecutorAddress: executor, Status: definition.ExecutorStatusActive,
 	}).Save(storage))
 
-	name, err := activeExecutorPillar(storage, feeTestPillars(), executor)
+	set, err := definition.GetExecutorSet(storage)
 	common.FailIfErr(t, err)
-	if name != "pillar-a" {
-		t.Fatalf("got %q want pillar-a", name)
+	member, err := activeExecutorPillar(set, feeTestPillars(), executor)
+	common.FailIfErr(t, err)
+	if member.PillarName != "pillar-a" {
+		t.Fatalf("got %q want pillar-a", member.PillarName)
 	}
 
-	_, err = activeExecutorPillar(storage, feeTestPillars(), feeTestAddress(0xE2))
+	_, err = activeExecutorPillar(set, feeTestPillars(), feeTestAddress(0xE2))
 	common.ExpectError(t, err, constants.ErrPermissionDenied)
 
-	_, err = activeExecutorPillar(storage, []*definition.PillarInfo{{Name: "pillar-b"}}, executor)
+	_, err = activeExecutorPillar(set, []*definition.PillarInfo{{Name: "pillar-b"}}, executor)
 	common.ExpectError(t, err, constants.ErrPermissionDenied)
 }
 
@@ -549,7 +551,9 @@ func TestActiveExecutorPillar_RejectsNonActiveStatus(t *testing.T) {
 		common.FailIfErr(t, (&definition.ExecutorSetMember{
 			PillarName: "pillar-a", ExecutorAddress: executor, Status: status,
 		}).Save(storage))
-		_, err := activeExecutorPillar(storage, feeTestPillars(), executor)
+		set, err := definition.GetExecutorSet(storage)
+		common.FailIfErr(t, err)
+		_, err = activeExecutorPillar(set, feeTestPillars(), executor)
 		common.ExpectError(t, err, constants.ErrPermissionDenied)
 	}
 }
@@ -596,6 +600,7 @@ func testSend(b byte) *nom.AccountBlock {
 
 func TestAdmitInput_AssignsConsecutiveIndices(t *testing.T) {
 	storage := feeTestStorage()
+	saveTestDomains(t, storage, 1, 2)
 	znn, qsr := znnAssetId(), qsrAssetId()
 
 	common.FailIfErr(t, admitInput(storage, testMomentum(7), 1, testSend(1), nil, znn, big.NewInt(5), nil))
@@ -639,6 +644,7 @@ func TestAdmitInput_AssignsConsecutiveIndices(t *testing.T) {
 
 func TestAdmitInput_FoldsInputChain(t *testing.T) {
 	storage := feeTestStorage()
+	saveTestDomains(t, storage, 1, 2)
 
 	common.FailIfErr(t, admitInput(storage, testMomentum(7), 1, testSend(1), []byte{0xA1}, types.ZeroHash, nil, nil))
 	common.FailIfErr(t, admitInput(storage, testMomentum(7), 2, testSend(2), []byte{0xA2}, types.ZeroHash, nil, big.NewInt(50)))
@@ -1449,6 +1455,7 @@ func TestSubmitBatchValidateSendBlock(t *testing.T) {
 
 func TestAdmitInput_AssignsDomainOrdinals(t *testing.T) {
 	storage := feeTestStorage()
+	saveTestDomains(t, storage, 1, 2)
 	for i, domain := range []uint32{1, 2, 1, 2, 1} {
 		common.FailIfErr(t, admitInput(storage, testMomentum(7), domain, testSend(byte(i+1)), nil, types.ZeroHash, nil, nil))
 	}
@@ -1505,6 +1512,13 @@ func batchStorage(t *testing.T) db.DB {
 		PillarName: "pillar-a", ExecutorAddress: batchExecutor, Status: definition.ExecutorStatusActive,
 	}).Save(storage))
 	return storage
+}
+
+func saveTestDomains(t *testing.T, storage db.DB, ids ...uint32) {
+	t.Helper()
+	for _, id := range ids {
+		common.FailIfErr(t, (&definition.DomainRecord{DomainRecordKey: definition.DomainRecordKey{DomainId: id}}).Save(storage))
+	}
 }
 
 func admitN(t *testing.T, storage db.DB, domain uint32, n int, fee int64) {
@@ -1863,17 +1877,18 @@ func TestAcceptBatch_ReplacedExecutorChainsFromLastRoot(t *testing.T) {
 	common.FailIfErr(t, (&definition.ExecutorSetMember{PillarName: "pillar-a", ExecutorAddress: feeTestAddress(0xE4), Status: definition.ExecutorStatusActive}).Save(storage))
 	common.FailIfErr(t, (&definition.ExecutorSetMember{PillarName: "pillar-b", ExecutorAddress: newExecutor, Status: definition.ExecutorStatusActive}).Save(storage))
 
+	onlyB := []*definition.PillarInfo{{Name: "pillar-b"}}
 	next := batchSpec{domain: batchDomain, batchId: 1, first: 1, last: 1, pre: rootOf(0x51), executor: newExecutor}
 	entry, _, _, err := decodeBatchCommitment(encodeCommitment(next))
 	common.FailIfErr(t, err)
-	expectErr(t, "old executor", acceptBatch(storage, submitHeight0+1, feeTestPillars(), batchExecutor, entry), constants.ErrPermissionDenied)
+	expectErr(t, "old executor", acceptBatch(storage, submitHeight0+1, onlyB, batchExecutor, entry), constants.ErrPermissionDenied)
 
 	next.pre = rootOf(0x99)
 	wrong, _, _, err := decodeBatchCommitment(encodeCommitment(next))
 	common.FailIfErr(t, err)
-	expectErr(t, "wrong pre root", acceptBatch(storage, submitHeight0+1, feeTestPillars(), newExecutor, wrong), constants.ErrForbiddenParam)
+	expectErr(t, "wrong pre root", acceptBatch(storage, submitHeight0+1, onlyB, newExecutor, wrong), constants.ErrForbiddenParam)
 
-	common.FailIfErr(t, acceptBatch(storage, submitHeight0+1, feeTestPillars(), newExecutor, entry))
+	common.FailIfErr(t, acceptBatch(storage, submitHeight0+1, onlyB, newExecutor, entry))
 	stored, err := definition.GetBatchEntry(storage, batchDomain, 1)
 	common.FailIfErr(t, err)
 	if stored.ExecutorPillar != "pillar-b" {

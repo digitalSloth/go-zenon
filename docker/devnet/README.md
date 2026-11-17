@@ -65,10 +65,10 @@ an activated spork between restarts).
 
 ## Devnet build
 
-The devnet image builds `znnd` with the `devnet` build tag (`go build -tags devnet` in `docker/devnet/Dockerfile`, which `docker-compose.yml` builds). The tag compiles two files that change six values:
+The devnet image builds `znnd` with the `devnet` build tag (`go build -tags devnet` in `docker/devnet/Dockerfile`, which `docker-compose.yml` builds). The tag compiles two files that change eight values:
 
 - `common/types/address_devnet.go` makes dev address index 1 (`z1qq6eg8n43g032hanpsfp02qcdmv7zfj3y2lt5d`) the network admin, the only address that may call the Settlement contract's admin methods.
-- `vm/constants/embedded_devnet.go` shortens the administrator delay to 12 momenta and the soft delay to 6 momenta (2 epochs and 1 epoch on mainnet), so a two-step admin call completes in minutes. It also sets the minimum withdrawal delay to 30 momenta (1 epoch on mainnet), so a devnet batch finalizes about 5 minutes after acceptance. A Settlement fee epoch lasts 60 momenta (1 day on mainnet), and embedded contract updates run at most every 30 momenta (300 on mainnet), so a fee epoch settles about 15 minutes after it starts. Pillars send up to 10 times more update blocks than on mainnet.
+- `vm/constants/embedded_devnet.go` shortens the administrator delay to 12 momenta and the soft delay to 6 momenta (2 epochs and 1 epoch on mainnet), so a two-step admin call completes in minutes. It also sets the minimum withdrawal delay to 30 momenta (1 epoch on mainnet), so a devnet batch finalizes about 5 minutes after acceptance. A Settlement fee epoch lasts 60 momenta (1 day on mainnet), and embedded contract updates run at most every 30 momenta (300 on mainnet), so a fee epoch settles about 15 minutes after it starts. Pillars send up to 10 times more update blocks than on mainnet. The build also lowers the floor on the fallback delay `T` to 6 momenta (60 on mainnet) and sets `DomainActivationGrace` to 60 momenta (1 epoch on mainnet).
 
 The genesis enforces the `merkle-state-root` spork and the `offchain-execution` spork, which activates the Settlement contract, from height 0.
 

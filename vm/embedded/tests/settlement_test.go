@@ -15,6 +15,7 @@ import (
 	"github.com/zenon-network/go-zenon/vm"
 	"github.com/zenon-network/go-zenon/vm/constants"
 	"github.com/zenon-network/go-zenon/vm/embedded/definition"
+	"github.com/zenon-network/go-zenon/vm/embedded/implementation"
 
 	"github.com/inconshreveable/log15"
 
@@ -848,69 +849,44 @@ func TestSettlement_CollectReward_RejectsAttachedAmount(t *testing.T) {
 	z.InsertNewMomentum()
 }
 
-func registerExecutorStep(admin types.Address, pillarName string, executor types.Address) *nom.AccountBlock {
-	return settlementStep(admin, definition.SettlementRegisterExecutorMethodName, pillarName, executor)
+func registerExecutorStep(producer, executor types.Address) *nom.AccountBlock {
+	return settlementStep(producer, definition.SettlementRegisterExecutorMethodName, executor)
 }
 
-func setPeripheryConfigStep(admin types.Address, payload, state *big.Int) *nom.AccountBlock {
-	return settlementStep(admin, definition.SettlementSetPeripheryConfigMethodName, payload, state)
+func setPeripheryConfigStep(admin types.Address, payload, state *big.Int, fallbackDelay uint64) *nom.AccountBlock {
+	return settlementStep(admin, definition.SettlementSetPeripheryConfigMethodName, payload, state, fallbackDelay)
 }
 
-func TestSettlement_RegisterExecutor_AdminGateAndUnknownPillar(t *testing.T) {
+func TestSettlement_RegisterExecutor_ProducerRegistersAndReplaces(t *testing.T) {
 	z := newSettlementZenon(t)
-	constants.MinAdministratorDelay = 10
 
-	settlementCall(t, z, registerExecutorStep(g.User1.Address, g.Pillar1Name, g.User1.Address), constants.ErrPermissionDenied)
-	settlementCall(t, z, registerExecutorStep(g.User5.Address, "no-such-pillar", g.User1.Address), constants.ErrForbiddenParam)
-
+	settlementCall(t, z, registerExecutorStep(g.User1.Address, g.User1.Address), constants.ErrPermissionDenied)
+	settlementCall(t, z, registerExecutorStep(g.User5.Address, g.User1.Address), constants.ErrPermissionDenied)
 	if set, err := definition.GetExecutorSet(settlementStorage(t, z)); err != nil || len(set) != 0 {
 		t.Fatalf("expected an empty executor set, got %v err %v", set, err)
 	}
-}
 
-func TestSettlement_RegisterExecutor_TimeChallengeAndReplacement(t *testing.T) {
-	z := newSettlementZenon(t)
-	constants.MinAdministratorDelay = 10
-
-	settlementCall(t, z, registerExecutorStep(g.User5.Address, g.Pillar1Name, g.User1.Address), nil)
-	if set, err := definition.GetExecutorSet(settlementStorage(t, z)); err != nil || len(set) != 0 {
-		t.Fatalf("expected no member while the challenge is pending, got %v err %v", set, err)
-	}
-	settlementCall(t, z, registerExecutorStep(g.User5.Address, g.Pillar1Name, g.User1.Address), constants.ErrTimeChallengeNotDue)
-
-	advanceMomentums(t, z, constants.MinAdministratorDelay)
-	settlementCall(t, z, registerExecutorStep(g.User5.Address, g.Pillar1Name, g.User1.Address), nil)
+	settlementCall(t, z, registerExecutorStep(g.Pillar1.Address, g.User1.Address), nil)
 	set, err := definition.GetExecutorSet(settlementStorage(t, z))
 	common.FailIfErr(t, err)
 	if len(set) != 1 || set[0].PillarName != g.Pillar1Name || set[0].ExecutorAddress != g.User1.Address ||
-		set[0].Status != definition.ExecutorStatusActive || set[0].RegistrationHeight == 0 {
-		t.Fatalf("expected one active member for pillar 1, got %+v", set)
+		set[0].Status != definition.ExecutorStatusActive || set[0].RegistrationHeight == 0 || set[0].TimedOut {
+		t.Fatalf("expected one active unmarked member for pillar 1, got %+v", set)
 	}
 
-	// a second registration replaces the member
-	settlementCall(t, z, registerExecutorStep(g.User5.Address, g.Pillar2Name, g.User2.Address), nil)
-	advanceMomentums(t, z, constants.MinAdministratorDelay)
-	settlementCall(t, z, registerExecutorStep(g.User5.Address, g.Pillar2Name, g.User2.Address), nil)
+	settlementCall(t, z, registerExecutorStep(g.Pillar1.Address, g.User2.Address), nil)
 	set, err = definition.GetExecutorSet(settlementStorage(t, z))
-	common.FailIfErr(t, err)
-	if len(set) != 1 || set[0].PillarName != g.Pillar2Name || set[0].ExecutorAddress != g.User2.Address {
-		t.Fatalf("expected exactly the replacement member, got %+v", set)
-	}
-}
-
-func TestSettlement_RegisterExecutor_SamePillarNewAddressReplacesAddress(t *testing.T) {
-	z := newSettlementZenon(t)
-	constants.MinAdministratorDelay = 10
-
-	for _, executor := range []types.Address{g.User1.Address, g.User2.Address} {
-		settlementCall(t, z, registerExecutorStep(g.User5.Address, g.Pillar1Name, executor), nil)
-		advanceMomentums(t, z, constants.MinAdministratorDelay)
-		settlementCall(t, z, registerExecutorStep(g.User5.Address, g.Pillar1Name, executor), nil)
-	}
-	set, err := definition.GetExecutorSet(settlementStorage(t, z))
 	common.FailIfErr(t, err)
 	if len(set) != 1 || set[0].ExecutorAddress != g.User2.Address {
 		t.Fatalf("expected one member with the new address, got %+v", set)
+	}
+
+	settlementCall(t, z, registerExecutorStep(g.Pillar2.Address, g.User2.Address), constants.ErrForbiddenParam)
+	settlementCall(t, z, registerExecutorStep(g.Pillar2.Address, g.User3.Address), nil)
+	set, err = definition.GetExecutorSet(settlementStorage(t, z))
+	common.FailIfErr(t, err)
+	if len(set) != 2 {
+		t.Fatalf("expected two members, got %+v", set)
 	}
 }
 
@@ -920,12 +896,12 @@ func TestSettlement_SetPeripheryConfig_BoundsAndAdminGate(t *testing.T) {
 	ceiling := constants.ZnnPerByteOfPayloadCeiling
 	ok := big.NewInt(5)
 
-	settlementRejectedAtSend(z, setPeripheryConfigStep(g.User5.Address, new(big.Int).Sub(floor, big.NewInt(1)), ok))
-	settlementRejectedAtSend(z, setPeripheryConfigStep(g.User5.Address, ok, new(big.Int).Sub(constants.ZnnPerByteOfStateFloor, big.NewInt(1))))
-	settlementRejectedAtSend(z, setPeripheryConfigStep(g.User5.Address, new(big.Int).Add(ceiling, big.NewInt(1)), ok))
-	settlementRejectedAtSend(z, setPeripheryConfigStep(g.User5.Address, ok, new(big.Int).Add(constants.ZnnPerByteOfStateCeiling, big.NewInt(1))))
+	settlementRejectedAtSend(z, setPeripheryConfigStep(g.User5.Address, new(big.Int).Sub(floor, big.NewInt(1)), ok, constants.FallbackDelayMin))
+	settlementRejectedAtSend(z, setPeripheryConfigStep(g.User5.Address, ok, new(big.Int).Sub(constants.ZnnPerByteOfStateFloor, big.NewInt(1)), constants.FallbackDelayMin))
+	settlementRejectedAtSend(z, setPeripheryConfigStep(g.User5.Address, new(big.Int).Add(ceiling, big.NewInt(1)), ok, constants.FallbackDelayMin))
+	settlementRejectedAtSend(z, setPeripheryConfigStep(g.User5.Address, ok, new(big.Int).Add(constants.ZnnPerByteOfStateCeiling, big.NewInt(1)), constants.FallbackDelayMin))
 
-	settlementCall(t, z, setPeripheryConfigStep(g.User1.Address, ok, ok), constants.ErrPermissionDenied)
+	settlementCall(t, z, setPeripheryConfigStep(g.User1.Address, ok, ok, constants.FallbackDelayMin), constants.ErrPermissionDenied)
 }
 
 func TestSettlement_SetPeripheryConfig_TimeChallenge(t *testing.T) {
@@ -933,14 +909,14 @@ func TestSettlement_SetPeripheryConfig_TimeChallenge(t *testing.T) {
 	constants.MinSoftDelay = 10
 	payload, state := big.NewInt(5), big.NewInt(9)
 
-	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, payload, state), nil)
+	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, payload, state, constants.FallbackDelayMin), nil)
 	if _, err := definition.GetPeripheryConfig(settlementStorage(t, z)); err != constants.ErrDataNonExistent {
 		t.Fatalf("expected no config while pending, got err %v", err)
 	}
-	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, payload, state), constants.ErrTimeChallengeNotDue)
+	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, payload, state, constants.FallbackDelayMin), constants.ErrTimeChallengeNotDue)
 
 	advanceMomentums(t, z, constants.MinSoftDelay)
-	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, payload, state), nil)
+	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, payload, state, constants.FallbackDelayMin), nil)
 	config, err := definition.GetPeripheryConfig(settlementStorage(t, z))
 	common.FailIfErr(t, err)
 	if config.ZnnPerByteOfPayload.Cmp(payload) != 0 || config.ZnnPerByteOfState.Cmp(state) != 0 {
@@ -1544,9 +1520,9 @@ func expectFeesCollected(t *testing.T, z mock.MockZenon, want int64) {
 func setPayloadPrice(t *testing.T, z mock.MockZenon, price int64) {
 	t.Helper()
 	constants.MinSoftDelay = 10
-	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, big.NewInt(price), big.NewInt(1)), nil)
+	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, big.NewInt(price), big.NewInt(1), constants.FallbackDelayMin), nil)
 	advanceMomentums(t, z, constants.MinSoftDelay)
-	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, big.NewInt(price), big.NewInt(1)), nil)
+	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, big.NewInt(price), big.NewInt(1), constants.FallbackDelayMin), nil)
 }
 
 // newChunkedZenon starts a settlement chain with domain 1 registered and
@@ -2113,11 +2089,9 @@ func submitBatchStep(from types.Address, commitment []byte) *nom.AccountBlock {
 	return settlementStep(from, definition.SettlementSubmitBatchMethodName, commitment)
 }
 
-func registerExecutorFully(t *testing.T, z mock.MockZenon, pillar string, executor types.Address) {
+func registerExecutorFully(t *testing.T, z mock.MockZenon, producer, executor types.Address) {
 	t.Helper()
-	settlementCall(t, z, registerExecutorStep(g.User5.Address, pillar, executor), nil)
-	advanceMomentums(t, z, constants.MinAdministratorDelay)
-	settlementCall(t, z, registerExecutorStep(g.User5.Address, pillar, executor), nil)
+	settlementCall(t, z, registerExecutorStep(producer, executor), nil)
 }
 
 func TestSettlement_SubmitBatch_AcceptanceAndChaining(t *testing.T) {
@@ -2133,7 +2107,7 @@ func TestSettlement_SubmitBatch_AcceptanceAndChaining(t *testing.T) {
 	advanceMomentums(t, z, constants.MinSoftDelay)
 	settlementCall(t, z, setApprovedDAModesStep(g.User5.Address, 1, []byte{0}), nil)
 	configureAsset(t, z, 1, assetIdFor(types.ZnnTokenStandard))
-	registerExecutorFully(t, z, g.Pillar1Name, g.User1.Address)
+	registerExecutorFully(t, z, g.Pillar1.Address, g.User1.Address)
 
 	target := types.Hash{0x07}
 	deposit := func(amount int64) {
@@ -2189,20 +2163,33 @@ func TestSettlement_SubmitBatch_AcceptanceAndChaining(t *testing.T) {
 	pre2 := root(0x52)
 	settlementCall(t, z, submitBatchStep(g.User1.Address, batchCommitment(1, 1, 2, 2, pre1, pre2, g.User1.Address, znnDepositSummary(1))), nil)
 
-	registerExecutorFully(t, z, g.Pillar2Name, g.User2.Address)
+	registerExecutorFully(t, z, g.Pillar2.Address, g.User2.Address)
 	deposit(2)
-	settlementCall(t, z, submitBatchStep(g.User2.Address, batchCommitment(1, 2, 3, 3, root(0x99), root(0x53), g.User2.Address, znnDepositSummary(2))), constants.ErrForbiddenParam)
-	settlementCall(t, z, submitBatchStep(g.User1.Address, batchCommitment(1, 2, 3, 3, pre2, root(0x53), g.User1.Address, znnDepositSummary(2))), constants.ErrPermissionDenied)
-	settlementCall(t, z, submitBatchStep(g.User2.Address, batchCommitment(1, 2, 3, 3, pre2, root(0x53), g.User2.Address, znnDepositSummary(2))), nil)
+	set, err := definition.GetExecutorSet(settlementStorage(t, z))
+	common.FailIfErr(t, err)
+	pillars, err := z.Chain().GetFrontierMomentumStore().GetActivePillars()
+	common.FailIfErr(t, err)
+	h := rpcFrontierHeight(t, z)
+	if h/constants.FeeEpochMomentums != (h+6)/constants.FeeEpochMomentums {
+		t.Fatalf("height %d is too close to an epoch boundary", h)
+	}
+	primary := implementation.ProposerPrimary(set, pillars, 1, h/constants.FeeEpochMomentums)
+	primaryAddr, otherAddr := g.User1.Address, g.User2.Address
+	if primary.PillarName == g.Pillar2Name {
+		primaryAddr, otherAddr = g.User2.Address, g.User1.Address
+	}
+	settlementCall(t, z, submitBatchStep(primaryAddr, batchCommitment(1, 2, 3, 3, root(0x99), root(0x53), primaryAddr, znnDepositSummary(2))), constants.ErrForbiddenParam)
+	settlementCall(t, z, submitBatchStep(otherAddr, batchCommitment(1, 2, 3, 3, pre2, root(0x53), otherAddr, znnDepositSummary(2))), constants.ErrPermissionDenied)
+	settlementCall(t, z, submitBatchStep(primaryAddr, batchCommitment(1, 2, 3, 3, pre2, root(0x53), primaryAddr, znnDepositSummary(2))), nil)
 	entry, err = definition.GetBatchEntry(settlementStorage(t, z), 1, 2)
 	common.FailIfErr(t, err)
-	if entry.ExecutorPillar != g.Pillar2Name {
-		t.Fatalf("expected pillar 2, got %q", entry.ExecutorPillar)
+	if entry.ExecutorPillar != primary.PillarName {
+		t.Fatalf("expected pillar %q, got %q", primary.PillarName, entry.ExecutorPillar)
 	}
 
 	deposit(3)
 	settlementCall(t, z, pauseStep(g.User5.Address, 1, false, definition.PauseScopeSubmit, true), nil)
-	settlementCall(t, z, submitBatchStep(g.User2.Address, batchCommitment(1, 3, 4, 4, root(0x53), root(0x54), g.User2.Address, znnDepositSummary(3))), constants.ErrSettlementSubmitPaused)
+	settlementCall(t, z, submitBatchStep(primaryAddr, batchCommitment(1, 3, 4, 4, root(0x53), root(0x54), primaryAddr, znnDepositSummary(3))), constants.ErrSettlementSubmitPaused)
 }
 
 // ============================================================================
@@ -2293,7 +2280,7 @@ func newWithdrawalZenon(t *testing.T) *withdrawalSetup {
 	advanceMomentums(t, z, constants.MinSoftDelay)
 	settlementCall(t, z, setApprovedDAModesStep(g.User5.Address, 1, []byte{0}), nil)
 	configureAsset(t, z, 1, assetIdFor(types.ZnnTokenStandard))
-	registerExecutorFully(t, z, g.Pillar1Name, g.User1.Address)
+	registerExecutorFully(t, z, g.Pillar1.Address, g.User1.Address)
 
 	target := types.Hash{0x07}
 	settlementCall(t, z, depositStep(g.User2.Address, types.ZnnTokenStandard, 100, 1, target, 5000), nil)

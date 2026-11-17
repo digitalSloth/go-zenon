@@ -61,6 +61,8 @@ type SettlementDomainInfo struct {
 	ProposerPolicy      uint8                  `json:"proposerPolicy"`
 	FinalityModel       uint8                  `json:"finalityModel"`
 	Status              uint8                  `json:"status"`
+	BacklogSinceHeight  uint64                 `json:"backlogSinceHeight"`
+	ActivationHeight    uint64                 `json:"activationHeight"`
 	WithdrawalDelay     uint64                 `json:"withdrawalDelay"`
 	RuntimeUpgradeDelay uint64                 `json:"runtimeUpgradeDelay"`
 	ApprovedDAModes     []int                  `json:"approvedDAModes"`
@@ -115,6 +117,7 @@ type SettlementPauseInfo struct {
 type SettlementPeripheryConfig struct {
 	ZnnPerByteOfPayload string `json:"znnPerByteOfPayload"`
 	ZnnPerByteOfState   string `json:"znnPerByteOfState"`
+	FallbackDelay       uint64 `json:"fallbackDelay"`
 }
 
 type SettlementExecutor struct {
@@ -122,6 +125,8 @@ type SettlementExecutor struct {
 	ExecutorAddress    types.Address `json:"executorAddress"`
 	RegistrationHeight uint64        `json:"registrationHeight"`
 	Status             uint8         `json:"status"`
+	TimedOut           bool          `json:"timedOut"`
+	TimedOutEpoch      uint64        `json:"timedOutEpoch"`
 }
 
 type SettlementFeeEpoch struct {
@@ -359,6 +364,7 @@ func (a *SettlementApi) GetPeripheryConfig() (*SettlementPeripheryConfig, error)
 	return &SettlementPeripheryConfig{
 		ZnnPerByteOfPayload: config.ZnnPerByteOfPayload.String(),
 		ZnnPerByteOfState:   config.ZnnPerByteOfState.String(),
+		FallbackDelay:       config.FallbackDelay,
 	}, nil
 }
 
@@ -378,6 +384,8 @@ func (a *SettlementApi) GetExecutorSet() (*SettlementExecutorList, error) {
 			ExecutorAddress:    member.ExecutorAddress,
 			RegistrationHeight: member.RegistrationHeight,
 			Status:             member.Status,
+			TimedOut:           member.TimedOut,
+			TimedOutEpoch:      member.TimedOutEpoch,
 		})
 	}
 	return &SettlementExecutorList{Count: len(list), List: list}, nil
@@ -549,6 +557,8 @@ func toSettlementDomainInfo(storage db.DB, record *definition.DomainRecord) (*Se
 		ProposerPolicy:      record.ProposerPolicy,
 		FinalityModel:       record.FinalityModel,
 		Status:              record.Status,
+		BacklogSinceHeight:  record.BacklogSinceHeight,
+		ActivationHeight:    record.ActivationHeight,
 		WithdrawalDelay:     config.WithdrawalDelay,
 		RuntimeUpgradeDelay: config.RuntimeUpgradeDelay,
 		ApprovedDAModes:     make([]int, 0),
@@ -627,8 +637,7 @@ func settlementChallengeDelay(storage db.DB, methodName string) (uint64, error) 
 		definition.SettlementSetAssetConfigMethodName,
 		definition.SettlementSetApprovedDAModesMethodName:
 		return constants.MinSoftDelay, nil
-	case definition.SettlementRegisterExecutorMethodName,
-		definition.SettlementInitiateEscapeHatchMethodName:
+	case definition.SettlementInitiateEscapeHatchMethodName:
 		return constants.MinAdministratorDelay, nil
 	case definition.SettlementRegisterDomainMethodName:
 		domainId, err := strconv.ParseUint(scope, 10, 32)

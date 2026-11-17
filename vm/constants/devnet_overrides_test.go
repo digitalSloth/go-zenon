@@ -28,4 +28,10 @@ func TestDefaultBuildHasNoDevnetOverrides(t *testing.T) {
 	if want := uint64(constants.MomentumsPerHour * 5 / 6); constants.UpdateMinNumMomentums != want {
 		t.Errorf("UpdateMinNumMomentums is %d, want %d", constants.UpdateMinNumMomentums, want)
 	}
+	if constants.FallbackDelayMin != 60 {
+		t.Errorf("FallbackDelayMin is %d, want 60", constants.FallbackDelayMin)
+	}
+	if want := uint64(constants.MomentumsPerEpoch); constants.DomainActivationGrace != want {
+		t.Errorf("DomainActivationGrace is %d, want %d", constants.DomainActivationGrace, want)
+	}
 }
