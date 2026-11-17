@@ -2,6 +2,7 @@ package trie
 
 import (
 	"bytes"
+	"errors"
 	"math/rand"
 	"os"
 	"testing"
@@ -182,31 +183,30 @@ func TestVerifyByPathRoundTrip(t *testing.T) {
 	}
 }
 
-// TestLeavesFromPathsPanicOnMismatch verifies the documented length-guard panic when
-// len(paths) != len(values) for both RootOfLeaves and ProveByPath.
-func TestLeavesFromPathsPanicOnMismatch(t *testing.T) {
+// TestPathAPILengthMismatch verifies that RootOfLeaves and ProveByPath return
+// ErrLengthMismatch, without panicking, when paths and values differ in length.
+func TestPathAPILengthMismatch(t *testing.T) {
 	var p types.Hash
 	p[0] = 0xAA
 
-	// RootOfLeaves with mismatched slices must panic.
-	func() {
-		defer func() {
-			if r := recover(); r == nil {
-				t.Errorf("RootOfLeaves(1 path, 0 values): expected panic, got none")
+	cases := []struct {
+		name   string
+		paths  []Path
+		values [][]byte
+	}{
+		{"one path, no value", []Path{Path(p)}, [][]byte{}},
+		{"no path, one value", []Path{}, [][]byte{[]byte("v")}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if _, err := RootOfLeaves(c.paths, c.values); !errors.Is(err, ErrLengthMismatch) {
+				t.Errorf("RootOfLeaves: err = %v, want ErrLengthMismatch", err)
 			}
-		}()
-		RootOfLeaves([]Path{Path(p)}, [][]byte{})
-	}()
-
-	// ProveByPath with mismatched slices must panic.
-	func() {
-		defer func() {
-			if r := recover(); r == nil {
-				t.Errorf("ProveByPath(1 path, 0 values, ...): expected panic, got none")
+			if _, _, _, err := ProveByPath(c.paths, c.values, Path(p)); !errors.Is(err, ErrLengthMismatch) {
+				t.Errorf("ProveByPath: err = %v, want ErrLengthMismatch", err)
 			}
-		}()
-		ProveByPath([]Path{Path(p)}, [][]byte{}, Path(p))
-	}()
+		})
+	}
 }
 
 // TestPathAPIPropertyCrossCheck is a randomised cross-check: for N random leaf sets,

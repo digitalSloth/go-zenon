@@ -15,12 +15,16 @@ type Path types.Hash
 // same path more than once.
 var ErrDuplicatePath = errors.New("trie: duplicate path in leaf set")
 
-// leavesFromPaths zips parallel paths/values into the internal leaf form. Caller guarantees
-// len(paths) == len(values); panics otherwise (programmer error, not a runtime condition).
-// Returns ErrDuplicatePath if paths contains the same path more than once.
+// ErrLengthMismatch is returned when the paths and values of a leaf set
+// differ in length.
+var ErrLengthMismatch = errors.New("trie: paths and values differ in length")
+
+// leavesFromPaths zips parallel paths/values into the internal leaf form. Returns
+// ErrLengthMismatch if the slices differ in length, and ErrDuplicatePath if paths contains
+// the same path more than once.
 func leavesFromPaths(paths []Path, values [][]byte) ([]leaf, error) {
 	if len(paths) != len(values) {
-		panic("trie: paths and values length mismatch")
+		return nil, ErrLengthMismatch
 	}
 	seen := make(map[Path]struct{}, len(paths))
 	ls := make([]leaf, len(paths))
