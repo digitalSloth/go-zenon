@@ -119,6 +119,8 @@ func TestSettlementRpc_Domains(t *testing.T) {
 			"proposerPolicy": %d,
 			"finalityModel": %d,
 			"status": %d,
+			"backlogSinceHeight": %d,
+			"activationHeight": %d,
 			"withdrawalDelay": %d,
 			"runtimeUpgradeDelay": %d,
 			"approvedDAModes": %s,
@@ -131,6 +133,7 @@ func TestSettlementRpc_Domains(t *testing.T) {
 			domainRecordOf(t, z, id).StfSpecHash.String(), types.ZeroHash.String(), base64.StdEncoding.EncodeToString(encodedRuntimeConfig(nil)),
 			definition.InputSourceL1Native, definition.ExecProfileAttestation, definition.ForeignProfileNone,
 			definition.ProposerPolicySingle, definition.FinalityModelDelay, definition.DomainStatusActive,
+			domainRecordOf(t, z, id).BacklogSinceHeight, domainRecordOf(t, z, id).ActivationHeight,
 			constants.WithdrawalDelayMin, constants.WithdrawalDelayMin, modes, submitPaused, types.ZeroHash.String(), escapeHatch)
 	}
 	domain1 := domain(1, true, `[0]`, fmt.Sprintf(`{"triggeredAtHeight": %d}`, hatch.TriggeredAtHeight))
@@ -385,12 +388,12 @@ func TestSettlementRpc_NetworkState(t *testing.T) {
 	constants.MinAdministratorDelay = 10
 	a := embedded.NewSettlementApi(z)
 
-	registerExecutorFully(t, z, g.Pillar1Name, g.User1.Address)
+	registerExecutorFully(t, z, g.Pillar1.Address, g.User1.Address)
 	completeChunked(t, z, g.User1.Address, chunkedPayloadHash)
 	settlementCall(t, z, chunkedFinalizeStep(g.User1.Address, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, 300), nil)
 
 	pc, err := a.GetPeripheryConfig()
-	expectRpcJson(t, pc, err, `{"znnPerByteOfPayload":"3","znnPerByteOfState":"1"}`)
+	expectRpcJson(t, pc, err, `{"znnPerByteOfPayload":"3","znnPerByteOfState":"1","fallbackDelay":60}`)
 
 	set, err := definition.GetExecutorSet(settlementStorage(t, z))
 	common.FailIfErr(t, err)
@@ -398,7 +401,7 @@ func TestSettlementRpc_NetworkState(t *testing.T) {
 		t.Fatalf("expected one executor, got %d", len(set))
 	}
 	es, err := a.GetExecutorSet()
-	expectRpcJson(t, es, err, fmt.Sprintf(`{"count":1,"list":[{"pillarName":%q,"executorAddress":%q,"registrationHeight":%d,"status":0}]}`,
+	expectRpcJson(t, es, err, fmt.Sprintf(`{"count":1,"list":[{"pillarName":%q,"executorAddress":%q,"registrationHeight":%d,"status":0,"timedOut":false,"timedOutEpoch":0}]}`,
 		g.Pillar1Name, g.User1.Address.String(), set[0].RegistrationHeight))
 
 	fi, err := a.GetFeeInfo()
@@ -428,8 +431,7 @@ func TestSettlementRpc_TimeChallenges(t *testing.T) {
 	a := embedded.NewSettlementApi(z)
 	registerDomains(t, z, 1)
 
-	// 1. RegisterExecutor and RegisterDomain challenges
-	settlementCall(t, z, registerExecutorStep(g.User5.Address, g.Pillar1Name, g.User1.Address), nil)
+	// 1. RegisterDomain challenge
 	spec := phase1Domain(1)
 	spec.RuntimeConfig = encodedRuntimeConfig(func(c *definition.RuntimeConfig) { c.MaxInputGas-- })
 	settlementCall(t, z, registerDomainStep(g.User5.Address, spec), nil)
@@ -440,14 +442,10 @@ func TestSettlementRpc_TimeChallenges(t *testing.T) {
 	assetBlock := func() *nom.AccountBlock { return setAssetConfigStep(g.User5.Address, 1, assetId, big.NewInt(1000)) }
 	settlementCall(t, z, assetBlock(), nil)
 
-	executor := timeChallengeByPrefix(t, a, definition.SettlementRegisterExecutorMethodName)
 	domain := timeChallengeByPrefix(t, a, definition.SettlementRegisterDomainMethodName+"/1")
 	asset := timeChallengeByPrefix(t, a, definition.SettlementSetAssetConfigMethodName+"/1/")
-	if executor == nil || domain == nil || asset == nil {
-		t.Fatalf("expected three pending challenges, got %+v %+v %+v", executor, domain, asset)
-	}
-	if executor.DueHeight != executor.ChallengeStartHeight+21 {
-		t.Fatalf("RegisterExecutor dueHeight %d, start %d", executor.DueHeight, executor.ChallengeStartHeight)
+	if domain == nil || asset == nil {
+		t.Fatalf("expected two pending challenges, got %+v %+v", domain, asset)
 	}
 	runtimeUpgradeDelay := domainConfigOf(t, z, 1).RuntimeUpgradeDelay
 	wantDomainDelay := max(uint64(20), runtimeUpgradeDelay)
@@ -462,8 +460,8 @@ func TestSettlementRpc_TimeChallenges(t *testing.T) {
 	}
 	list, err := a.GetTimeChallengesInfo()
 	common.FailIfErr(t, err)
-	if list.Count != 3 || len(list.List) != 3 {
-		t.Fatalf("expected 3 challenges, got %+v", list)
+	if list.Count != 2 || len(list.List) != 2 {
+		t.Fatalf("expected 2 challenges, got %+v", list)
 	}
 
 	// 3. the apply is refused at dueHeight-1 and passes at dueHeight
@@ -486,11 +484,10 @@ func TestSettlementRpc_TimeChallenges(t *testing.T) {
 	}
 	list, err = a.GetTimeChallengesInfo()
 	common.FailIfErr(t, err)
-	if list.Count != 2 || len(list.List) != 2 {
-		t.Fatalf("expected 2 challenges, got %+v", list)
+	if list.Count != 1 || len(list.List) != 1 {
+		t.Fatalf("expected 1 challenge, got %+v", list)
 	}
-	if timeChallengeByPrefix(t, a, definition.SettlementRegisterExecutorMethodName) == nil ||
-		timeChallengeByPrefix(t, a, definition.SettlementRegisterDomainMethodName+"/1") == nil {
-		t.Fatal("expected the unapplied challenges to remain")
+	if timeChallengeByPrefix(t, a, definition.SettlementRegisterDomainMethodName+"/1") == nil {
+		t.Fatal("expected the unapplied challenge to remain")
 	}
 }

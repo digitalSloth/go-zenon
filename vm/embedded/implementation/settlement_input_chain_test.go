@@ -92,6 +92,8 @@ func TestAcceptBatch_DebitDoesNotCountAgainstDepositBound(t *testing.T) {
 
 func TestAdmitInput_NilAndZeroFeeFoldToSameChainValue(t *testing.T) {
 	a, b := feeTestStorage(), feeTestStorage()
+	saveTestDomains(t, a, 1)
+	saveTestDomains(t, b, 1)
 	common.FailIfErr(t, admitInput(a, testMomentum(7), 1, testSend(1), []byte{0xA1}, types.ZeroHash, nil, nil))
 	common.FailIfErr(t, admitInput(b, testMomentum(7), 1, testSend(1), []byte{0xA1}, types.ZeroHash, nil, new(big.Int)))
 
@@ -106,6 +108,7 @@ func TestAdmitInput_NilAndZeroFeeFoldToSameChainValue(t *testing.T) {
 
 func TestAdmitInput_ChainTakesMomentumFieldsFromTheGivenMomentum(t *testing.T) {
 	storage := feeTestStorage()
+	saveTestDomains(t, storage, 1)
 	momentum := testMomentum(42)
 	send := testSend(9)
 	common.FailIfErr(t, admitInput(storage, momentum, 1, send, []byte{0xB1}, types.ZeroHash, nil, nil))

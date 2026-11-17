@@ -120,7 +120,7 @@ func TestSettlement_ExecutorReadPathFixture(t *testing.T) {
 	advanceMomentums(t, z, constants.MinSoftDelay)
 	settlementCall(t, z, setApprovedDAModesStep(g.User5.Address, 1, []byte{0}), nil)
 	configureAsset(t, z, 1, assetIdFor(types.ZnnTokenStandard))
-	registerExecutorFully(t, z, g.Pillar1Name, g.User1.Address)
+	registerExecutorFully(t, z, g.Pillar1.Address, g.User1.Address)
 
 	target := types.Hash{0x07}
 	settlementCall(t, z, depositStep(g.User2.Address, types.ZnnTokenStandard, 100, 1, target, 5000), nil)

@@ -1491,10 +1491,12 @@ func TestComputeStfSpecHash_FoldsFields(t *testing.T) {
 	}
 
 	unfolded := map[string]func(*DomainRecord){
-		"MinExecutors":   func(d *DomainRecord) { d.MinExecutors++ },
-		"ProposerPolicy": func(d *DomainRecord) { d.ProposerPolicy++ },
-		"FinalityModel":  func(d *DomainRecord) { d.FinalityModel++ },
-		"Status":         func(d *DomainRecord) { d.Status++ },
+		"MinExecutors":       func(d *DomainRecord) { d.MinExecutors++ },
+		"ProposerPolicy":     func(d *DomainRecord) { d.ProposerPolicy++ },
+		"FinalityModel":      func(d *DomainRecord) { d.FinalityModel++ },
+		"Status":             func(d *DomainRecord) { d.Status++ },
+		"BacklogSinceHeight": func(d *DomainRecord) { d.BacklogSinceHeight++ },
+		"ActivationHeight":   func(d *DomainRecord) { d.ActivationHeight++ },
 	}
 	for name, mutate := range unfolded {
 		d := base()

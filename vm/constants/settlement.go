@@ -66,6 +66,18 @@ var (
 	// pre-mainnet; finalize before mainnet
 	MaxRuntimeValueCeiling = uint32(1024 * 1024)
 
+	// FallbackDelayMin is the Core floor on the Periphery value T: the
+	// momentums a domain's oldest unbatched input waits before any ACTIVE
+	// executor-set member may submit its batch.
+	FallbackDelayMin = uint64(60)
+
+	// DomainActivationGrace is the number of momentums after a domain's
+	// activation height during which a fallback batch on that domain marks
+	// no member timed-out.
+	//
+	// pre-mainnet; finalize before mainnet
+	DomainActivationGrace = uint64(MomentumsPerEpoch)
+
 	// Reserved for MINTED custody, symmetric to MaxBatchWithdrawal. Nothing reads
 	// it while ESCROW is the only custody mode.
 	MaxBatchMintFloor = big.NewInt(1)
@@ -85,6 +97,12 @@ var (
 // heights) is within the enforced hard bounds.
 func IsWithdrawalDelayInBounds(heights uint64) bool {
 	return heights >= WithdrawalDelayMin && heights <= WithdrawalDelayMax
+}
+
+// IsFallbackDelayInBounds reports whether a T value (momentum heights)
+// is at or above FallbackDelayMin.
+func IsFallbackDelayInBounds(v uint64) bool {
+	return v >= FallbackDelayMin
 }
 
 // IsMaxBatchWithdrawalInBounds reports whether a MaxBatchWithdrawal value is

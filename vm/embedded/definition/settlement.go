@@ -23,11 +23,11 @@ const (
 			{"name":"domainId","type":"uint32"}]},
 		{"type":"function","name":"CollectReward","inputs":[]},
 		{"type":"function","name":"RegisterExecutor","inputs":[
-			{"name":"pillarName","type":"string"},
 			{"name":"executorAddress","type":"address"}]},
 		{"type":"function","name":"SetPeripheryConfig","inputs":[
 			{"name":"znnPerByteOfPayload","type":"uint256"},
-			{"name":"znnPerByteOfState","type":"uint256"}]},
+			{"name":"znnPerByteOfState","type":"uint256"},
+			{"name":"fallbackDelay","type":"uint64"}]},
 
 		{"type":"function","name":"RegisterDomain","inputs":[
 			{"name":"domainId","type":"uint32"},
@@ -115,7 +115,9 @@ const (
 			{"name":"minExecutors","type":"uint8"},
 			{"name":"proposerPolicy","type":"uint8"},
 			{"name":"finalityModel","type":"uint8"},
-			{"name":"status","type":"uint8"}
+			{"name":"status","type":"uint8"},
+			{"name":"backlogSinceHeight","type":"uint64"},
+			{"name":"activationHeight","type":"uint64"}
 		]},
 
 		{"type":"variable","name":"batchEntry","inputs":[
@@ -221,12 +223,15 @@ const (
 			{"name":"pillarName","type":"string"},
 			{"name":"executorAddress","type":"address"},
 			{"name":"registrationHeight","type":"uint64"},
-			{"name":"status","type":"uint8"}
+			{"name":"status","type":"uint8"},
+			{"name":"timedOut","type":"bool"},
+			{"name":"timedOutEpoch","type":"uint64"}
 		]},
 
 		{"type":"variable","name":"peripheryConfig","inputs":[
 			{"name":"znnPerByteOfPayload","type":"uint256"},
-			{"name":"znnPerByteOfState","type":"uint256"}
+			{"name":"znnPerByteOfState","type":"uint256"},
+			{"name":"fallbackDelay","type":"uint64"}
 		]},
 
 		{"type":"variable","name":"pendingFee","inputs":[
@@ -393,7 +398,8 @@ const (
 
 // DomainRecord.proposerPolicy
 const (
-	ProposerPolicySingle uint8 = iota
+	ProposerPolicySingle     uint8 = 0
+	ProposerPolicyRoundRobin uint8 = 3
 )
 
 // DomainRecord.finalityModel
@@ -441,6 +447,7 @@ var (
 	batchEntryPrefix                  = []byte{0x02} // batch entry, key: domainId ‖ batchId (u64 BE)
 	inputSequenceCursorPrefix         = []byte{0x03} // per-domain input cursor, key: domainId
 	receivedInputCounterKey           = []byte{0x04} // global received-input counter, singleton
+	rotationChangedHeightKey          = []byte{0x05} // height of the last change to the proposer rotation, singleton
 	cumulativeDepositTotalPrefix      = []byte{0x06} // key: domainId ‖ assetId (32B)
 	conservationCountersPrefix        = []byte{0x07} // key: domainId ‖ assetId (32B)
 	releaseQueueEntryPrefix           = []byte{0x08} // key: domainId ‖ registrationIndex (u64 BE)
@@ -517,6 +524,12 @@ type DomainRecord struct {
 	ProposerPolicy   uint8
 	FinalityModel    uint8
 	Status           uint8
+	// BacklogSinceHeight is the height of the domain's oldest unbatched
+	// input, or 0 when none is waiting.
+	BacklogSinceHeight uint64
+	// ActivationHeight is the height at which the domain last became
+	// able to admit input.
+	ActivationHeight uint64
 }
 
 func (d *DomainRecord) Save(context db.DB) error {
@@ -536,6 +549,8 @@ func (d *DomainRecord) Save(context db.DB) error {
 		d.ProposerPolicy,
 		d.FinalityModel,
 		d.Status,
+		d.BacklogSinceHeight,
+		d.ActivationHeight,
 	)
 	if err != nil {
 		return err
@@ -1712,6 +1727,14 @@ type ExecutorSetMember struct {
 	ExecutorAddress    types.Address
 	RegistrationHeight uint64
 	Status             uint8
+	TimedOut           bool
+	TimedOutEpoch      uint64
+}
+
+// IsTimedOut reports whether m is marked timed-out at epoch: marked at
+// epoch M, it stays marked through epoch M+1.
+func (m *ExecutorSetMember) IsTimedOut(epoch uint64) bool {
+	return m.TimedOut && epoch <= m.TimedOutEpoch+1
 }
 
 func (m *ExecutorSetMember) Save(context db.DB) error {
@@ -1721,6 +1744,8 @@ func (m *ExecutorSetMember) Save(context db.DB) error {
 		m.ExecutorAddress,
 		m.RegistrationHeight,
 		m.Status,
+		m.TimedOut,
+		m.TimedOutEpoch,
 	)
 	if err != nil {
 		return err
@@ -1755,6 +1780,7 @@ func GetExecutorSet(context db.DB) ([]*ExecutorSetMember, error) {
 type PeripheryConfig struct {
 	ZnnPerByteOfPayload *big.Int
 	ZnnPerByteOfState   *big.Int
+	FallbackDelay       uint64
 }
 
 func (c *PeripheryConfig) Save(context db.DB) error {
@@ -1762,6 +1788,7 @@ func (c *PeripheryConfig) Save(context db.DB) error {
 		peripheryConfigVariableName,
 		c.ZnnPerByteOfPayload,
 		c.ZnnPerByteOfState,
+		c.FallbackDelay,
 	)
 	if err != nil {
 		return err
@@ -2091,6 +2118,26 @@ func SetLastDomainId(context db.DB, domainId uint32) error {
 		return err
 	}
 	return context.Put(domainCounterKey, data)
+}
+
+// GetRotationChangedHeight returns the height of the last write that
+// changed the set of members eligible as primary, or 0 when none was
+// written.
+func GetRotationChangedHeight(context db.DB) (uint64, error) {
+	data, err := context.Get(rotationChangedHeightKey)
+	if err != nil {
+		return 0, err
+	}
+	if len(data) != 8 {
+		return 0, nil
+	}
+	return binary.BigEndian.Uint64(data), nil
+}
+
+// SetRotationChangedHeight stores the height of a write that changed the
+// set of members eligible as primary.
+func SetRotationChangedHeight(context db.DB, height uint64) error {
+	return context.Put(rotationChangedHeightKey, uint64ToBytesBE(height))
 }
 
 // ============================================================================

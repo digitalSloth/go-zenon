@@ -32,4 +32,10 @@ func TestDevnetBuildOverrides(t *testing.T) {
 	if constants.UpdateMinNumMomentums != 30 {
 		t.Errorf("UpdateMinNumMomentums is %d, want 30", constants.UpdateMinNumMomentums)
 	}
+	if constants.FallbackDelayMin != 6 {
+		t.Errorf("FallbackDelayMin is %d, want 6", constants.FallbackDelayMin)
+	}
+	if constants.DomainActivationGrace != 60 {
+		t.Errorf("DomainActivationGrace is %d, want 60", constants.DomainActivationGrace)
+	}
 }

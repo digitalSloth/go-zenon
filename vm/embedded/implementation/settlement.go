@@ -219,9 +219,11 @@ func (p *SettlementRegisterDomainMethod) ValidateSendBlock(block *nom.AccountBlo
 		param.InputSource != definition.InputSourceL1Native ||
 		param.ExecProfile != definition.ExecProfileAttestation ||
 		param.ForeignProfile != definition.ForeignProfileNone ||
-		param.ProposerPolicy != definition.ProposerPolicySingle ||
 		param.FinalityModel != definition.FinalityModelDelay ||
 		param.MinExecutors != 1 {
+		return constants.ErrForbiddenParam
+	}
+	if param.ProposerPolicy != definition.ProposerPolicySingle && param.ProposerPolicy != definition.ProposerPolicyRoundRobin {
 		return constants.ErrForbiddenParam
 	}
 	if param.RuntimeKind != definition.RuntimeKindWASM && param.RuntimeKind != definition.RuntimeKindEVM {
@@ -304,8 +306,33 @@ func (p *SettlementRegisterDomainMethod) ReceiveBlock(context vm_context.Account
 	}
 	candidate.StfSpecHash = candidate.ComputeStfSpecHash()
 
+	frontier, err := context.GetFrontierMomentum()
+	if err != nil {
+		return nil, err
+	}
+
 	if param.DomainId == next {
+		if param.ProposerPolicy == definition.ProposerPolicySingle {
+			set, err := definition.GetExecutorSet(context.Storage())
+			if err != nil {
+				return nil, err
+			}
+			activePillars, err := context.MomentumStore().GetActivePillars()
+			if err != nil {
+				return nil, err
+			}
+			activeMembers := 0
+			for _, member := range set {
+				if isActiveMember(member, activePillars) {
+					activeMembers++
+				}
+			}
+			if activeMembers > 1 {
+				return nil, constants.ErrForbiddenParam
+			}
+		}
 		record := candidate
+		record.ActivationHeight = frontier.Height
 		config := &definition.DomainConfig{
 			DomainId:            param.DomainId,
 			WithdrawalDelay:     param.WithdrawalDelay,
@@ -351,6 +378,9 @@ func (p *SettlementRegisterDomainMethod) ReceiveBlock(context vm_context.Account
 
 	// Status never enters a time challenge and applies on every call that
 	// returns without error.
+	if record.Status == definition.DomainStatusPaused && param.Status == definition.DomainStatusActive {
+		record.ActivationHeight = frontier.Height
+	}
 	record.Status = param.Status
 
 	if executorsChanged || specChanged {
@@ -774,25 +804,92 @@ func (p *SettlementInitiateEscapeHatchMethod) ReceiveBlock(context vm_context.Ac
 // Executor registration, periphery config, fee settlement
 // ============================================================================
 
-// activeExecutorPillar returns the pillar name of the ACTIVE executor-set
-// member whose executor address is caller, when that pillar is in
-// activePillars; otherwise constants.ErrPermissionDenied.
-func activeExecutorPillar(storage db.DB, activePillars []*definition.PillarInfo, caller types.Address) (string, error) {
-	set, err := definition.GetExecutorSet(storage)
-	if err != nil {
-		return "", err
-	}
+// activeExecutorPillar returns the ACTIVE executor-set member of set whose
+// executor address is caller; otherwise constants.ErrPermissionDenied.
+func activeExecutorPillar(set []*definition.ExecutorSetMember, activePillars []*definition.PillarInfo, caller types.Address) (*definition.ExecutorSetMember, error) {
 	for _, member := range set {
-		if member.ExecutorAddress != caller || member.Status != definition.ExecutorStatusActive {
+		if member.ExecutorAddress == caller && isActiveMember(member, activePillars) {
+			return member, nil
+		}
+	}
+	return nil, constants.ErrPermissionDenied
+}
+
+// isActiveMember reports whether m's status is ExecutorStatusActive and
+// its pillar is in activePillars.
+func isActiveMember(m *definition.ExecutorSetMember, activePillars []*definition.PillarInfo) bool {
+	if m.Status != definition.ExecutorStatusActive {
+		return false
+	}
+	for _, pillar := range activePillars {
+		if pillar.Name == m.PillarName {
+			return true
+		}
+	}
+	return false
+}
+
+// ProposerPrimary returns primary(domainId, epoch) =
+// eligible[(epoch + domainId) mod len(eligible)]. eligible is the ACTIVE
+// members of set that are not timed-out at epoch, in set order, or every
+// ACTIVE member when all of them are timed-out. It returns nil when no
+// member is ACTIVE. set must be in storage-key order, as GetExecutorSet
+// returns it.
+func ProposerPrimary(set []*definition.ExecutorSetMember, activePillars []*definition.PillarInfo, domainId uint32, epoch uint64) *definition.ExecutorSetMember {
+	var active, eligible []*definition.ExecutorSetMember
+	for _, member := range set {
+		if !isActiveMember(member, activePillars) {
 			continue
 		}
-		for _, pillar := range activePillars {
-			if pillar.Name == member.PillarName {
-				return member.PillarName, nil
-			}
+		active = append(active, member)
+		if !member.IsTimedOut(epoch) {
+			eligible = append(eligible, member)
 		}
 	}
-	return "", constants.ErrPermissionDenied
+	if len(eligible) == 0 {
+		eligible = active
+	}
+	if len(eligible) == 0 {
+		return nil
+	}
+	return eligible[(epoch+uint64(domainId))%uint64(len(eligible))]
+}
+
+// checkProposerEntitlement checks that pillar may submit record's next
+// batch at height: it is the primary, or the fallback is open. It
+// returns the primary the batch marks timed-out, or nil when it marks
+// nobody. The primary is marked only when it has held the role for the
+// fallback delay: the time since the latest of the backlog start, the
+// start of the epoch and the last change to the rotation. It writes
+// nothing.
+func checkProposerEntitlement(storage db.DB, set []*definition.ExecutorSetMember, record *definition.DomainRecord, height uint64, activePillars []*definition.PillarInfo, pillar string) (*definition.ExecutorSetMember, error) {
+	primary := ProposerPrimary(set, activePillars, record.DomainId, feeEpochOf(height))
+	if primary != nil && primary.PillarName == pillar {
+		return nil, nil
+	}
+	config, err := definition.GetPeripheryConfig(storage)
+	if err == constants.ErrDataNonExistent {
+		return nil, constants.ErrPermissionDenied
+	} else if err != nil {
+		return nil, err
+	}
+	if record.BacklogSinceHeight == 0 || height < record.BacklogSinceHeight ||
+		height-record.BacklogSinceHeight < config.FallbackDelay {
+		return nil, constants.ErrPermissionDenied
+	}
+	if height-record.ActivationHeight < constants.DomainActivationGrace {
+		return nil, nil
+	}
+	tenureStart := max(record.BacklogSinceHeight, height/constants.FeeEpochMomentums*constants.FeeEpochMomentums)
+	changed, err := definition.GetRotationChangedHeight(storage)
+	if err != nil {
+		return nil, err
+	}
+	tenureStart = max(tenureStart, changed)
+	if height < tenureStart || height-tenureStart < config.FallbackDelay {
+		return nil, nil
+	}
+	return primary, nil
 }
 
 func feeEpochOf(height uint64) uint64 {
@@ -1018,7 +1115,6 @@ func (p *SettlementCollectRewardMethod) ReceiveBlock(context vm_context.AccountV
 // ============================================================================
 
 type SettlementRegisterExecutorParam struct {
-	PillarName      string
 	ExecutorAddress types.Address
 }
 
@@ -1039,15 +1135,16 @@ func (p *SettlementRegisterExecutorMethod) ValidateSendBlock(block *nom.AccountB
 		return constants.ErrInvalidTokenOrAmount
 	}
 
-	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, param.PillarName, param.ExecutorAddress)
+	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, param.ExecutorAddress)
 	return err
 }
+
+// ReceiveBlock registers or replaces the executor address of the pillar
+// whose producer address sends the call. The pillar keeps its
+// timed-out mark. Only a call that adds a member records a rotation
+// change: members are ordered by pillar name, not by executor address.
 func (p *SettlementRegisterExecutorMethod) ReceiveBlock(context vm_context.AccountVmContext, sendBlock *nom.AccountBlock) ([]*nom.AccountBlock, error) {
 	if err := p.ValidateSendBlock(sendBlock); err != nil {
-		return nil, err
-	}
-
-	if err := checkNetworkAdmin(sendBlock); err != nil {
 		return nil, err
 	}
 
@@ -1060,45 +1157,46 @@ func (p *SettlementRegisterExecutorMethod) ReceiveBlock(context vm_context.Accou
 	if err != nil {
 		return nil, err
 	}
-	isActive := false
+	var pillarName string
 	for _, pillar := range activePillars {
-		if pillar.Name == param.PillarName {
-			isActive = true
+		if pillar.BlockProducingAddress == sendBlock.Address {
+			pillarName = pillar.Name
 			break
 		}
 	}
-	if !isActive {
-		return nil, constants.ErrForbiddenParam
+	if pillarName == "" {
+		return nil, constants.ErrPermissionDenied
 	}
 
-	paramsHash := crypto.Hash([]byte(param.PillarName), param.ExecutorAddress.Bytes())
-	timeChallengeInfo, err := TimeChallenge(context, p.MethodName, paramsHash, constants.MinAdministratorDelay)
+	set, err := definition.GetExecutorSet(context.Storage())
 	if err != nil {
 		return nil, err
 	}
-	// if paramsHash is not zero it means we had a new challenge and we can't go further to save the change into local db
-	if !timeChallengeInfo.ParamsHash.IsZero() {
-		return nil, nil
+	var member *definition.ExecutorSetMember
+	for _, existing := range set {
+		if existing.PillarName == pillarName {
+			member = existing
+		} else if existing.ExecutorAddress == param.ExecutorAddress {
+			return nil, constants.ErrForbiddenParam
+		}
+	}
+	isNew := member == nil
+	if isNew {
+		member = new(definition.ExecutorSetMember)
 	}
 
 	frontier, err := context.GetFrontierMomentum()
 	if err != nil {
 		return nil, err
 	}
-	set, err := definition.GetExecutorSet(context.Storage())
-	if err != nil {
-		return nil, err
-	}
-	for _, member := range set {
-		common.DealWithErr(member.Delete(context.Storage()))
-	}
-	member := &definition.ExecutorSetMember{
-		PillarName:         param.PillarName,
-		ExecutorAddress:    param.ExecutorAddress,
-		RegistrationHeight: frontier.Height,
-		Status:             definition.ExecutorStatusActive,
-	}
+	member.PillarName = pillarName
+	member.ExecutorAddress = param.ExecutorAddress
+	member.RegistrationHeight = frontier.Height
+	member.Status = definition.ExecutorStatusActive
 	common.DealWithErr(member.Save(context.Storage()))
+	if isNew {
+		common.DealWithErr(definition.SetRotationChangedHeight(context.Storage(), frontier.Height))
+	}
 	return nil, nil
 }
 
@@ -1109,6 +1207,7 @@ func (p *SettlementRegisterExecutorMethod) ReceiveBlock(context vm_context.Accou
 type SettlementPeripheryConfigParam struct {
 	ZnnPerByteOfPayload *big.Int
 	ZnnPerByteOfState   *big.Int
+	FallbackDelay       uint64
 }
 
 type SettlementSetPeripheryConfigMethod struct{ MethodName string }
@@ -1129,11 +1228,12 @@ func (p *SettlementSetPeripheryConfigMethod) ValidateSendBlock(block *nom.Accoun
 	}
 
 	if !constants.IsZnnPerByteOfPayloadInBounds(param.ZnnPerByteOfPayload) ||
-		!constants.IsZnnPerByteOfStateInBounds(param.ZnnPerByteOfState) {
+		!constants.IsZnnPerByteOfStateInBounds(param.ZnnPerByteOfState) ||
+		!constants.IsFallbackDelayInBounds(param.FallbackDelay) {
 		return constants.ErrForbiddenParam
 	}
 
-	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, param.ZnnPerByteOfPayload, param.ZnnPerByteOfState)
+	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, param.ZnnPerByteOfPayload, param.ZnnPerByteOfState, param.FallbackDelay)
 	return err
 }
 func (p *SettlementSetPeripheryConfigMethod) ReceiveBlock(context vm_context.AccountVmContext, sendBlock *nom.AccountBlock) ([]*nom.AccountBlock, error) {
@@ -1153,6 +1253,7 @@ func (p *SettlementSetPeripheryConfigMethod) ReceiveBlock(context vm_context.Acc
 	paramsHash := crypto.Hash(
 		common.BigIntToBytes(param.ZnnPerByteOfPayload),
 		common.BigIntToBytes(param.ZnnPerByteOfState),
+		common.Uint64ToBytes(param.FallbackDelay),
 	)
 	timeChallengeInfo, err := TimeChallenge(context, p.MethodName, paramsHash, constants.MinSoftDelay)
 	if err != nil {
@@ -1166,6 +1267,7 @@ func (p *SettlementSetPeripheryConfigMethod) ReceiveBlock(context vm_context.Acc
 	config := &definition.PeripheryConfig{
 		ZnnPerByteOfPayload: param.ZnnPerByteOfPayload,
 		ZnnPerByteOfState:   param.ZnnPerByteOfState,
+		FallbackDelay:       param.FallbackDelay,
 	}
 	common.DealWithErr(config.Save(context.Storage()))
 	return nil, nil
@@ -1199,6 +1301,8 @@ func getInputDomain(context vm_context.AccountVmContext, domainId uint32) (*defi
 // Callers run it only after every receive check has passed. A nil
 // amount or fee is zero; an input without a deposit passes
 // types.ZeroHash and nil. encoding is the input's canonical encoding.
+// Admitting to an empty backlog starts the domain's fallback clock at
+// the receive height.
 // For an embedded receive the frontier momentum is the momentum that
 // confirmed the send: consensus fixes the receive's
 // MomentumAcknowledged to it.
@@ -1232,6 +1336,10 @@ func admitInput(storage db.DB, momentum *nom.Momentum, domainId uint32, sendBloc
 	if err != nil {
 		return err
 	}
+	domain, err := definition.GetDomainRecord(storage, domainId)
+	if err != nil {
+		return err
+	}
 	ordinal := &definition.DomainInputOrdinal{
 		DomainId:               domainId,
 		Ordinal:                domainCounter.Count,
@@ -1248,6 +1356,12 @@ func admitInput(storage db.DB, momentum *nom.Momentum, domainId uint32, sendBloc
 	}
 	if err := head.Save(storage); err != nil {
 		return err
+	}
+	if domain.BacklogSinceHeight == 0 {
+		domain.BacklogSinceHeight = momentum.Height
+		if err := domain.Save(storage); err != nil {
+			return err
+		}
 	}
 
 	if amount.Sign() > 0 {
@@ -1592,8 +1706,10 @@ func collectBatchInputs(storage db.DB, domainId uint32, startOrdinal, firstInput
 // acceptBatch validates entry against the domain state and, when every
 // check passes, stores it, advances the domain cursor, deletes the
 // per-input records of the inputs it consumes, adds its deposit credits
-// to the cumulative totals and accrues its feeTotal. The checks write
-// nothing, so a rejected batch changes no state.
+// to the cumulative totals and accrues its feeTotal. It checks the
+// caller's entitlement and updates the domain's backlog clock and the
+// timed-out marks. The checks write nothing, so a rejected batch
+// changes no state.
 func acceptBatch(storage db.DB, height uint64, activePillars []*definition.PillarInfo, caller types.Address, entry *definition.BatchEntry) error {
 	paused, err := definition.IsSubmitPaused(storage, entry.DomainId)
 	if err != nil {
@@ -1616,7 +1732,20 @@ func acceptBatch(storage db.DB, height uint64, activePillars []*definition.Pilla
 		return err
 	}
 
-	pillar, err := activeExecutorPillar(storage, activePillars, caller)
+	set, err := definition.GetExecutorSet(storage)
+	if err != nil {
+		return err
+	}
+	submitter, err := activeExecutorPillar(set, activePillars, caller)
+	if err != nil {
+		return err
+	}
+	pillar := submitter.PillarName
+	toMark, err := checkProposerEntitlement(storage, set, record, height, activePillars, pillar)
+	if err != nil {
+		return err
+	}
+	counter, err := definition.GetDomainInputCounter(storage, entry.DomainId)
 	if err != nil {
 		return err
 	}
@@ -1679,6 +1808,33 @@ func acceptBatch(storage db.DB, height uint64, activePillars []*definition.Pilla
 	}
 	if err := cursor.Save(storage); err != nil {
 		return err
+	}
+	if counter.Count > cursor.ConsumedInputCount {
+		record.BacklogSinceHeight = height
+	} else {
+		record.BacklogSinceHeight = 0
+	}
+	if err := record.Save(storage); err != nil {
+		return err
+	}
+	if toMark != nil || submitter.IsTimedOut(feeEpochOf(height)) {
+		if err := definition.SetRotationChangedHeight(storage, height); err != nil {
+			return err
+		}
+	}
+	if toMark != nil {
+		toMark.TimedOut = true
+		toMark.TimedOutEpoch = feeEpochOf(height)
+		if err := toMark.Save(storage); err != nil {
+			return err
+		}
+	}
+	if submitter.TimedOut {
+		submitter.TimedOut = false
+		submitter.TimedOutEpoch = 0
+		if err := submitter.Save(storage); err != nil {
+			return err
+		}
 	}
 	return accrueBatchFees(storage, entry, entry.FeeTotal)
 }

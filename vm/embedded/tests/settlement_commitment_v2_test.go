@@ -24,7 +24,7 @@ func TestSettlement_SubmitBatch_RejectsEachVersionFieldAndStoresFeeTotal(t *test
 	advanceMomentums(t, z, constants.MinSoftDelay)
 	settlementCall(t, z, setApprovedDAModesStep(g.User5.Address, 1, []byte{0}), nil)
 	configureAsset(t, z, 1, assetIdFor(types.ZnnTokenStandard))
-	registerExecutorFully(t, z, g.Pillar1Name, g.User1.Address)
+	registerExecutorFully(t, z, g.Pillar1.Address, g.User1.Address)
 	settlementCall(t, z, depositStep(g.User1.Address, types.ZnnTokenStandard, 5, 1, types.Hash{0x07}, 5000), nil)
 
 	post := hashFromByteForTest(0x51)
