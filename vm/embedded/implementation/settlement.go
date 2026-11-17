@@ -78,15 +78,19 @@ func burnBlocks(burn *big.Int) []*nom.AccountBlock {
 	if burn == nil || burn.Sign() == 0 {
 		return nil
 	}
-	return []*nom.AccountBlock{
-		{
-			Address:       types.SettlementContract,
-			ToAddress:     types.TokenContract,
-			BlockType:     nom.BlockTypeContractSend,
-			Amount:        burn,
-			TokenStandard: types.ZnnTokenStandard,
-			Data:          definition.ABIToken.PackMethodPanic(definition.BurnMethodName),
-		},
+	return []*nom.AccountBlock{burnBlock(types.ZnnTokenStandard, burn)}
+}
+
+// burnBlock returns the send that burns amount of zts at the Token
+// contract.
+func burnBlock(zts types.ZenonTokenStandard, amount *big.Int) *nom.AccountBlock {
+	return &nom.AccountBlock{
+		Address:       types.SettlementContract,
+		ToAddress:     types.TokenContract,
+		BlockType:     nom.BlockTypeContractSend,
+		Amount:        amount,
+		TokenStandard: zts,
+		Data:          definition.ABIToken.PackMethodPanic(definition.BurnMethodName),
 	}
 }
 
@@ -1909,52 +1913,76 @@ func (p *SettlementSubmitBatchMethod) ReceiveBlock(context vm_context.AccountVmC
 
 const (
 	outboxWithdrawalSize = 133
+	outboxBurnSize       = 113
 	outboxKindWithdrawal = 1
+	outboxKindBurn       = 2
 	proofStepSize        = 33
 )
 
-type outboxWithdrawal struct {
+type outboxMessage struct {
 	SourceContract types.Hash
 	InputIndex     uint64
 	OutboxIndex    uint32
-	Recipient      types.Address
+	Kind           uint8
+	Recipient      types.Address // zero for a burn
 	AssetId        types.Hash
 	Amount         *big.Int
 }
 
-// decodeOutboxWithdrawal decodes a registrable outbox message: kind 1,
-// empty payload, canonical asset, non-zero amount and a recipient that
-// is not an embedded contract. Layout, big-endian:
+// decodeOutboxMessage decodes a relayable outbox message: a kind 1
+// withdrawal or a kind 2 burn, each with an empty payload, a canonical
+// asset and a non-zero amount. A withdrawal recipient is not an
+// embedded contract. Layout, big-endian:
 // source_contract(32) ‖ input_index(8) ‖ outbox_index(4) ‖ kind(1) ‖
-// recipient(20) ‖ asset_id(32) ‖ amount(32) ‖ payload_len(4).
-func decodeOutboxWithdrawal(b []byte) (*outboxWithdrawal, error) {
-	if len(b) != outboxWithdrawalSize || b[44] != outboxKindWithdrawal {
+// then for kind 1: recipient(20) ‖ asset_id(32) ‖ amount(32) ‖
+// payload_len(4), and for kind 2: asset_id(32) ‖ amount(32) ‖
+// payload_len(4).
+func decodeOutboxMessage(b []byte) (*outboxMessage, error) {
+	if len(b) < 45 {
 		return nil, constants.ErrForbiddenParam
 	}
-	if binary.BigEndian.Uint32(b[129:133]) != 0 {
-		return nil, constants.ErrForbiddenParam
-	}
-	w := &outboxWithdrawal{
+	m := &outboxMessage{
 		InputIndex:  binary.BigEndian.Uint64(b[32:40]),
 		OutboxIndex: binary.BigEndian.Uint32(b[40:44]),
-		Amount:      new(big.Int).SetBytes(b[97:129]),
+		Kind:        b[44],
 	}
-	copy(w.SourceContract[:], b[0:32])
-	copy(w.Recipient[:], b[45:65])
-	copy(w.AssetId[:], b[65:97])
-	if _, err := definition.ZTSFromAssetId(w.AssetId); err != nil {
+	copy(m.SourceContract[:], b[0:32])
+	switch m.Kind {
+	case outboxKindWithdrawal:
+		if len(b) != outboxWithdrawalSize {
+			return nil, constants.ErrForbiddenParam
+		}
+		if binary.BigEndian.Uint32(b[129:133]) != 0 {
+			return nil, constants.ErrForbiddenParam
+		}
+		copy(m.Recipient[:], b[45:65])
+		copy(m.AssetId[:], b[65:97])
+		m.Amount = new(big.Int).SetBytes(b[97:129])
+	case outboxKindBurn:
+		if len(b) != outboxBurnSize {
+			return nil, constants.ErrForbiddenParam
+		}
+		if binary.BigEndian.Uint32(b[109:113]) != 0 {
+			return nil, constants.ErrForbiddenParam
+		}
+		copy(m.AssetId[:], b[45:77])
+		m.Amount = new(big.Int).SetBytes(b[77:109])
+	default:
 		return nil, constants.ErrForbiddenParam
 	}
-	if w.Amount.Sign() == 0 {
+	if _, err := definition.ZTSFromAssetId(m.AssetId); err != nil {
+		return nil, constants.ErrForbiddenParam
+	}
+	if m.Amount.Sign() == 0 {
 		return nil, constants.ErrForbiddenParam
 	}
 	// GetEmbeddedMethod gates on the same predicate and always rejects
 	// an empty-data send to an embedded address, so such a release
 	// could never be paid out.
-	if types.IsEmbeddedAddress(w.Recipient) {
+	if m.Kind == outboxKindWithdrawal && types.IsEmbeddedAddress(m.Recipient) {
 		return nil, constants.ErrForbiddenParam
 	}
-	return w, nil
+	return m, nil
 }
 
 // outboxProofRoot reconstructs the batch outbox root from the encoded
@@ -2015,86 +2043,92 @@ func depositCreditOf(summary []byte, assetId types.Hash) (*big.Int, error) {
 	return big.NewInt(0), nil
 }
 
-// registerWithdrawal registers one outbox withdrawal of a finalized
-// batch: it reserves the amount in custody and appends the withdrawal
-// to the domain's release queue. The checks write nothing, so a
-// rejected registration records no outboxId.
-func registerWithdrawal(storage db.DB, height uint64, domainId uint32, batchId uint64, message, proof []byte) error {
-	w, err := decodeOutboxWithdrawal(message)
+// relayOutboxMessage relays one outbox message of a finalized batch.
+// A withdrawal reserves the amount in custody and joins the domain's
+// release queue. A burn raises TotalReleased and returns the send that
+// burns the asset at the Token contract, skipping the queue. The checks
+// write nothing, so a rejected relay records no outboxId and returns no
+// blocks.
+func relayOutboxMessage(storage db.DB, height uint64, domainId uint32, batchId uint64, message, proof []byte) ([]*nom.AccountBlock, error) {
+	w, err := decodeOutboxMessage(message)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	paused, err := definition.IsRelayPaused(storage, domainId)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if paused {
-		return constants.ErrSettlementRelayPaused
+		return nil, constants.ErrSettlementRelayPaused
 	}
 
 	batch, err := definition.GetBatchEntry(storage, domainId, batchId)
 	if err == constants.ErrDataNonExistent {
-		return constants.ErrForbiddenParam
+		return nil, constants.ErrForbiddenParam
 	} else if err != nil {
-		return err
+		return nil, err
 	}
 	if !batch.IsFinalized(height) {
-		return constants.ErrForbiddenParam
+		return nil, constants.ErrForbiddenParam
 	}
 
 	root, err := outboxProofRoot(message, proof)
 	if err != nil || root != batch.OutboxRoot {
-		return constants.ErrForbiddenParam
+		return nil, constants.ErrForbiddenParam
 	}
 
 	id := outboxId(domainId, batchId, w.InputIndex, w.OutboxIndex)
 	processed, err := definition.IsOutboxProcessed(storage, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if processed {
-		return constants.ErrSettlementOutboxProcessed
+		return nil, constants.ErrSettlementOutboxProcessed
 	}
 
 	total, err := definition.GetBatchWithdrawalTotal(storage, domainId, batchId, w.AssetId)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// A refund is runtime-emitted and bounded by the batch's deposit
 	// credit. A contract withdrawal is bounded by the asset's
 	// per-batch withdrawal cap.
 	var running *big.Int
 	var limit *big.Int
-	isRefund := w.SourceContract == types.ZeroHash
+	isRefund := w.Kind == outboxKindWithdrawal && w.SourceContract == types.ZeroHash
 	if isRefund {
 		running = total.RefundAmount
 		limit, err = depositCreditOf(batch.AssetFlowSummary, w.AssetId)
 		if err != nil {
-			return err
+			return nil, err
 		}
 	} else {
 		running = total.ContractAmount
 		config, err := definition.GetAssetConfig(storage, domainId, w.AssetId)
 		if err == constants.ErrDataNonExistent {
-			return constants.ErrForbiddenParam
+			return nil, constants.ErrForbiddenParam
 		} else if err != nil {
-			return err
+			return nil, err
 		}
 		limit = config.MaxBatchWithdrawal
 	}
 	running = new(big.Int).Add(running, w.Amount)
 	if running.Cmp(limit) > 0 {
-		return constants.ErrSettlementWithdrawalCapExceeded
+		return nil, constants.ErrSettlementWithdrawalCapExceeded
 	}
 
 	counters, err := definition.GetConservationCounters(storage, domainId, w.AssetId)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	counters.PendingWithdrawalReserve = new(big.Int).Add(counters.PendingWithdrawalReserve, w.Amount)
+	if w.Kind == outboxKindBurn {
+		counters.TotalReleased = new(big.Int).Add(counters.TotalReleased, w.Amount)
+	} else {
+		counters.PendingWithdrawalReserve = new(big.Int).Add(counters.PendingWithdrawalReserve, w.Amount)
+	}
 	if err := saveCustodyCounters(storage, counters); err != nil {
-		return err
+		return nil, err
 	}
 
 	if isRefund {
@@ -2103,12 +2137,19 @@ func registerWithdrawal(storage db.DB, height uint64, domainId uint32, batchId u
 		total.ContractAmount = running
 	}
 	if err := total.Save(storage); err != nil {
-		return err
+		return nil, err
 	}
 	if err := definition.SetProcessedOutbox(storage, id); err != nil {
-		return err
+		return nil, err
 	}
-	return definition.EnqueueRelease(storage, domainId, &definition.ReleaseQueueEntry{
+	if w.Kind == outboxKindBurn {
+		zts, err := definition.ZTSFromAssetId(w.AssetId)
+		if err != nil {
+			return nil, err
+		}
+		return []*nom.AccountBlock{burnBlock(zts, w.Amount)}, nil
+	}
+	return nil, definition.EnqueueRelease(storage, domainId, &definition.ReleaseQueueEntry{
 		Recipient: w.Recipient,
 		AssetId:   w.AssetId,
 		Amount:    w.Amount,
@@ -2190,12 +2231,12 @@ type SettlementRelayMessageParam struct {
 	InclusionProof []byte
 }
 
-// SettlementRelayMessageMethod registers one withdrawal from a
+// SettlementRelayMessageMethod relays one withdrawal or burn from a
 // finalized batch's outbox, proven against the batch's outbox root.
 type SettlementRelayMessageMethod struct{ MethodName string }
 
 func (p *SettlementRelayMessageMethod) GetPlasma(plasmaTable *constants.PlasmaTable) (uint64, error) {
-	return plasmaTable.EmbeddedSimple, nil
+	return plasmaTable.EmbeddedWWithdraw, nil
 }
 func (p *SettlementRelayMessageMethod) ValidateSendBlock(block *nom.AccountBlock) error {
 	var err error
@@ -2208,7 +2249,7 @@ func (p *SettlementRelayMessageMethod) ValidateSendBlock(block *nom.AccountBlock
 	if block.Amount.Sign() != 0 {
 		return constants.ErrInvalidTokenOrAmount
 	}
-	if _, err := decodeOutboxWithdrawal(param.Message); err != nil {
+	if _, err := decodeOutboxMessage(param.Message); err != nil {
 		return err
 	}
 
@@ -2228,7 +2269,7 @@ func (p *SettlementRelayMessageMethod) ReceiveBlock(context vm_context.AccountVm
 	if err != nil {
 		return nil, err
 	}
-	return nil, registerWithdrawal(context.Storage(), frontier.Height, param.DomainId, param.BatchId, param.Message, param.InclusionProof)
+	return relayOutboxMessage(context.Storage(), frontier.Height, param.DomainId, param.BatchId, param.Message, param.InclusionProof)
 }
 
 // ============================================================================

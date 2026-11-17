@@ -1276,8 +1276,9 @@ func GetReleaseRateLimit(context db.DB, domainId uint32) (*ReleaseRateLimit, err
 	return limit, nil
 }
 
-// BatchWithdrawalTotal holds a batch's registered withdrawals of one
-// asset: contract-emitted ones and runtime-emitted refunds, apart.
+// BatchWithdrawalTotal holds a batch's relayed withdrawals and burns of
+// one asset: the contract total covers contract-emitted withdrawals and
+// burns, and the refund total covers runtime-emitted refunds.
 type BatchWithdrawalTotal struct {
 	DomainId       uint32
 	BatchId        uint64
