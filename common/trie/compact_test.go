@@ -20,15 +20,14 @@ func TestCompactEmpty(t *testing.T) {
 	}
 }
 
-// TestCompactSingleLeaf checks that a single-leaf tree root equals padLeaf(leaf, 0).
+// TestCompactSingleLeaf checks that a single-leaf tree root equals LeafHash(path, value).
 func TestCompactSingleLeaf(t *testing.T) {
 	ct := NewCompactTree()
 	path := types.NewHash([]byte("hello"))
 	value := []byte("world")
 	ct.Insert(Path(path), value)
 
-	l := leaf{path: path, value: value}
-	want := padLeaf(l, 0)
+	want := LeafHash(path, value)
 	got := ct.Root()
 	if got != want {
 		t.Fatalf("single-leaf root: got %v want %v", got, want)
@@ -511,5 +510,179 @@ func TestCompactProveByPathDifferential(t *testing.T) {
 			}
 			assertMatchesRef(t, ct, ref, []Path{fresh()})
 		})
+	}
+}
+
+// TestCompactInsertCopiesValue checks that Insert stores its own copy of the value: a caller
+// that overwrites its slice afterwards changes neither the root nor the proved value.
+func TestCompactInsertCopiesValue(t *testing.T) {
+	ct := NewCompactTree()
+	path := types.NewHash([]byte("copy"))
+	other := types.NewHash([]byte("other"))
+	value := []byte("original")
+	ct.Insert(Path(path), value)
+	ct.Insert(Path(other), []byte("x"))
+	root := ct.Root()
+
+	for i := range value {
+		value[i] = 'z'
+	}
+
+	if got := ct.Root(); got != root {
+		t.Fatalf("root changed after caller mutated its slice: %x != %x", got, root)
+	}
+	want := oracleRoot(map[types.Hash][]byte{path: []byte("original"), other: []byte("x")})
+	if root != want {
+		t.Fatalf("root = %x, want %x", root, want)
+	}
+	present, got, _ := ct.ProveByPath(Path(path))
+	if !present || !bytes.Equal(got, []byte("original")) {
+		t.Fatalf("proved value = %q (present=%v), want %q", got, present, "original")
+	}
+}
+
+// TestCompactCopyIsSnapshot checks that a by-value copy of a CompactTree keeps its root,
+// proofs and proved values through later writes on the original.
+func TestCompactCopyIsSnapshot(t *testing.T) {
+	t.Run("populated", func(t *testing.T) {
+		ct := NewCompactTree()
+		var paths []Path
+		for i := 0; i < 16; i++ {
+			p := Path(types.NewHash([]byte{0xA0, byte(i)}))
+			paths = append(paths, p)
+			ct.Insert(p, []byte{byte(i), 1})
+		}
+		absent := Path(types.NewHash([]byte("absent")))
+		probes := append(append([]Path{}, paths...), absent)
+
+		snap := *ct
+		wantRoot := snap.Root()
+		type rec struct {
+			present bool
+			value   []byte
+			proof   []byte
+		}
+		want := map[Path]rec{}
+		for _, p := range probes {
+			present, value, proof := snap.ProveByPath(p)
+			want[p] = rec{present, append([]byte(nil), value...), proof}
+		}
+
+		ct.Insert(Path(types.NewHash([]byte("new"))), []byte("n"))
+		ct.Insert(paths[3], []byte("updated"))
+		ct.Delete(paths[7])
+
+		if ct.Root() == wantRoot {
+			t.Fatalf("original root did not change after writes")
+		}
+		if got := snap.Root(); got != wantRoot {
+			t.Fatalf("snapshot root changed: %x != %x", got, wantRoot)
+		}
+		for _, p := range probes {
+			present, value, proof := snap.ProveByPath(p)
+			w := want[p]
+			if present != w.present || !bytes.Equal(value, w.value) || !bytes.Equal(proof, w.proof) {
+				t.Fatalf("snapshot proof for %x changed", p)
+			}
+		}
+	})
+
+	t.Run("zero value", func(t *testing.T) {
+		var ct CompactTree
+		snap := ct
+		ct.Insert(Path(types.NewHash([]byte("one"))), []byte("v"))
+		if got := snap.Root(); got != emptyHash {
+			t.Fatalf("snapshot of the zero value has root %x, want empty", got)
+		}
+	})
+}
+
+// TestCompactDifferential runs 100 seeded sequences of 100 leaf-set-changing operations each
+// and checks the root against rootOfLeaves over a reference map after every operation.
+func TestCompactDifferential(t *testing.T) {
+	for seed := int64(0); seed < 100; seed++ {
+		rng := rand.New(rand.NewSource(seed))
+		ct := NewCompactTree()
+		ref := map[types.Hash][]byte{}
+		var base types.Hash
+		rng.Read(base[:])
+		prefixed := seed%2 == 0
+
+		newPath := func() types.Hash {
+			for {
+				var p types.Hash
+				if prefixed {
+					// Share a long prefix with base: bits from a per-path position are random.
+					p = base
+					pos := 192 + rng.Intn(64)
+					var r types.Hash
+					rng.Read(r[:])
+					for b := pos; b < pathBits; b++ {
+						if pathBit(r, b) != pathBit(p, b) {
+							p[b>>3] ^= 1 << (7 - uint(b&7))
+						}
+					}
+				} else {
+					rng.Read(p[:])
+				}
+				if _, live := ref[p]; !live {
+					return p
+				}
+			}
+		}
+		livePath := func() types.Hash {
+			n := rng.Intn(len(ref))
+			for p := range ref {
+				if n == 0 {
+					return p
+				}
+				n--
+			}
+			panic("unreachable")
+		}
+		randValue := func(allowEmpty bool) []byte {
+			if allowEmpty && rng.Intn(4) == 0 {
+				return []byte{}
+			}
+			v := make([]byte, 1+rng.Intn(8))
+			rng.Read(v)
+			return v
+		}
+
+		changed := 0
+		for changed < 100 {
+			var kind int
+			if len(ref) == 0 {
+				kind = []int{0, 0, 3}[rng.Intn(3)]
+			} else {
+				kind = []int{0, 0, 1, 2, 3}[rng.Intn(5)]
+			}
+			switch kind {
+			case 0: // insert a new path
+				p := newPath()
+				v := randValue(false)
+				ct.Insert(Path(p), v)
+				ref[p] = v
+				changed++
+			case 1: // update a live path
+				p := livePath()
+				v := randValue(true)
+				ct.Insert(Path(p), v)
+				if !bytes.Equal(ref[p], v) {
+					changed++
+				}
+				ref[p] = v
+			case 2: // delete a live path
+				p := livePath()
+				ct.Delete(Path(p))
+				delete(ref, p)
+				changed++
+			case 3: // delete an absent path
+				ct.Delete(Path(newPath()))
+			}
+			if got, want := ct.Root(), oracleRoot(ref); got != want {
+				t.Fatalf("seed %d, %d changes: root %x, want %x", seed, changed, got, want)
+			}
+		}
 	}
 }

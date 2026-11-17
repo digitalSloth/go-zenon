@@ -25,22 +25,15 @@ func keyWithTopBit(bit int) []byte {
 }
 
 // TestTwoLeafRootStructure independently reconstructs the root of a two-leaf tree whose keys
-// diverge at the top bit, validating the branch + full-depth padding logic.
+// diverge at the top bit, validating the branch hashing.
 func TestTwoLeafRootStructure(t *testing.T) {
 	left := leaf{path: types.NewHash(keyWithTopBit(0)), value: []byte("alpha")}
 	right := leaf{path: types.NewHash(keyWithTopBit(1)), value: []byte("beta")}
 
-	want := InternalHash(padLeaf(left, 1), padLeaf(right, 1))
+	want := InternalHash(0, LeafHash(left.path, left.value), LeafHash(right.path, right.value))
 	got := rootOfLeaves([]leaf{right, left}) // unsorted input on purpose
 	if got != want {
 		t.Fatalf("two-leaf root = %v, want %v", got, want)
-	}
-}
-
-func TestSingleLeafRootIsPadded(t *testing.T) {
-	l := leaf{path: types.NewHash([]byte{0x05, 0x42}), value: []byte("v")}
-	if got := rootOfLeaves([]leaf{l}); got != padLeaf(l, 0) {
-		t.Fatalf("single-leaf root must equal padLeaf(.,0)")
 	}
 }
 

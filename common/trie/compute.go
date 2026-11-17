@@ -14,7 +14,7 @@ type leaf struct {
 }
 
 // sortLeaves orders leaves by path ascending. Once sorted, the leaves on each side of a
-// bit split at any level are contiguous, which is what lets subtreeHash/proveLeaves recurse
+// bit split at any level are contiguous, which is what lets subtreeRoot/proveLeaves recurse
 // with simple slice partitioning.
 func sortLeaves(leaves []leaf) {
 	sort.Slice(leaves, func(i, j int) bool {
@@ -30,7 +30,7 @@ func splitPoint(leaves []leaf, level int) int {
 	})
 }
 
-// rootOfLeaves computes the full-depth sparse-Merkle root over a set of populated leaves.
+// rootOfLeaves computes the SMT root over a set of populated leaves.
 // The input is copied and sorted; the empty set hashes to emptyHash (zero32).
 func rootOfLeaves(leaves []leaf) types.Hash {
 	if len(leaves) == 0 {
@@ -39,78 +39,51 @@ func rootOfLeaves(leaves []leaf) types.Hash {
 	s := make([]leaf, len(leaves))
 	copy(s, leaves)
 	sortLeaves(s)
-	return subtreeHash(s, 0)
+	return subtreeRoot(s, 0)
 }
 
-// subtreeHash hashes the subtree rooted at `level` over `leaves` (assumed path-sorted and
-// all sharing the prefix above `level`). A single leaf is hashed at full depth via padLeaf;
-// an empty subtree is emptyHash (constant zero at every level).
-func subtreeHash(leaves []leaf, level int) types.Hash {
-	switch len(leaves) {
+// subtreeRoot hashes a path-sorted, duplicate-free slice whose paths agree on every bit
+// below `start`. The result is emptyHash, the leaf hash, or the node hash at the level where
+// the first and last path first differ (sorted order puts the extreme paths furthest apart).
+func subtreeRoot(sorted []leaf, start int) types.Hash {
+	switch len(sorted) {
 	case 0:
 		return emptyHash
 	case 1:
-		return padLeaf(leaves[0], level)
+		return LeafHash(sorted[0].path, sorted[0].value)
 	}
-	// len >= 2: distinct paths guarantee level < treeDepth, so a real branch exists.
-	mid := splitPoint(leaves, level)
-	left := subtreeHash(leaves[:mid], level+1)
-	right := subtreeHash(leaves[mid:], level+1)
-	return InternalHash(left, right)
+	d := divergeLevel(sorted[0].path, sorted[len(sorted)-1].path, start)
+	mid := splitPoint(sorted, d)
+	left := subtreeRoot(sorted[:mid], d+1)
+	right := subtreeRoot(sorted[mid:], d+1)
+	return InternalHash(uint8(d), left, right)
 }
 
-// padLeaf computes the hash of the subtree rooted at `level` that contains exactly the one
-// leaf `l`. The leaf hash is formed at level 256 and folded upward to `level`, substituting
-// emptyHash for the (empty) sibling at each step (full-depth rule).
-func padLeaf(l leaf, level int) types.Hash {
-	h := LeafHash(l.path, l.value)
-	for lvl := treeDepth - 1; lvl >= level; lvl-- {
-		if pathBit(l.path, lvl) == 0 {
-			h = InternalHash(h, emptyHash)
+// proveLeaves walks `target` down the path-sorted leaf set. At each step the walk takes the
+// node's level d, records (d, root of the subtree off the target's side), and descends into the
+// target's side. It ends at a leaf or on an empty set (see walkProof.endAtLeaf).
+func proveLeaves(sorted []leaf, target types.Hash) (present bool, value []byte, w walkProof) {
+	cur := sorted
+	start := 0
+	for {
+		switch len(cur) {
+		case 0:
+			return false, nil, walkProof{}
+		case 1:
+			present, value = w.endAtLeaf(target, cur[0].path, cur[0].value)
+			return present, value, w
+		}
+		d := divergeLevel(cur[0].path, cur[len(cur)-1].path, start)
+		mid := splitPoint(cur, d)
+		var on, off []leaf
+		if pathBit(target, d) == 0 {
+			on, off = cur[:mid], cur[mid:]
 		} else {
-			h = InternalHash(emptyHash, h)
+			on, off = cur[mid:], cur[:mid]
 		}
+		w.levels = append(w.levels, d)
+		w.siblings = append(w.siblings, subtreeRoot(off, d+1))
+		cur = on
+		start = d + 1
 	}
-	return h
-}
-
-// proveLeaves walks `targetPath` down the (path-sorted) leaf set, recording the sibling
-// subtree hash at every level. It returns whether the key is present (and its value if so)
-// and the per-level sibling hashes. Levels not on a real branch carry emptyHash.
-//
-// In the full-depth model absence is always "the level-256 slot is empty": distinct
-// sha3 paths cannot collide, so an absent key's leaf slot is empty even when another key
-// shares a long prefix — the proof simply records that other key's subtree as a sibling and
-// the target's own slot resolves to empty. There is therefore no colliding-leaf case.
-func proveLeaves(leaves []leaf, targetPath types.Hash) (present bool, value []byte, sib [treeDepth]types.Hash) {
-	// Initialize all sibling slots to emptyHash (constant zero).
-	for l := 0; l < treeDepth; l++ {
-		sib[l] = emptyHash
-	}
-
-	cur := leaves
-	for level := 0; level < treeDepth; level++ {
-		mid := splitPoint(cur, level)
-		var onPath, offPath []leaf
-		if pathBit(targetPath, level) == 0 {
-			onPath, offPath = cur[:mid], cur[mid:]
-		} else {
-			onPath, offPath = cur[mid:], cur[:mid]
-		}
-		sib[level] = subtreeHash(offPath, level+1)
-
-		cur = onPath
-		if len(cur) == 0 {
-			// Target's slot is empty below here: absence. Remaining siblings stay emptyHash.
-			return false, nil, sib
-		}
-		if len(cur) == 1 && cur[0].path == targetPath {
-			// Target is alone below here: inclusion. Remaining siblings stay emptyHash.
-			return true, cur[0].value, sib
-		}
-		// len(cur) == 1 with a different path: keep descending until it diverges (where
-		// its subtree becomes the recorded sibling and the target's slot goes empty).
-	}
-	// Unreachable for distinct 256-bit paths: the loop always terminates above.
-	return false, nil, sib
 }

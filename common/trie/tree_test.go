@@ -25,15 +25,17 @@ func newMemTree(t *testing.T) *Tree {
 	return tr
 }
 
-// oracleSubtree is an independent reference root computation: it partitions by explicit
-// filtering at each level (rather than the sorted-slice + binary-search path used by the
-// production subtreeHash), so the two agreeing is a real cross-check of the structural logic.
+// oracleSubtree is an independent reference root computation written straight from the
+// recursive definition: it partitions by explicit filtering at each level (rather than the
+// sorted-slice + binary-search path used by the production subtreeRoot) and descends a level
+// when one side of the split is empty, so the two agreeing is a real cross-check of the
+// structural logic.
 func oracleSubtree(items []leaf, level int) types.Hash {
 	switch len(items) {
 	case 0:
 		return emptyHash
 	case 1:
-		return oraclePad(items[0], level)
+		return LeafHash(items[0].path, items[0].value)
 	}
 	var left, right []leaf
 	for _, it := range items {
@@ -43,19 +45,10 @@ func oracleSubtree(items []leaf, level int) types.Hash {
 			right = append(right, it)
 		}
 	}
-	return InternalHash(oracleSubtree(left, level+1), oracleSubtree(right, level+1))
-}
-
-func oraclePad(l leaf, level int) types.Hash {
-	h := LeafHash(l.path, l.value)
-	for lvl := treeDepth - 1; lvl >= level; lvl-- {
-		if pathBit(l.path, lvl) == 0 {
-			h = InternalHash(h, emptyHash)
-		} else {
-			h = InternalHash(emptyHash, h)
-		}
+	if len(left) == 0 || len(right) == 0 {
+		return oracleSubtree(items, level+1)
 	}
-	return h
+	return InternalHash(uint8(level), oracleSubtree(left, level+1), oracleSubtree(right, level+1))
 }
 
 func oracleRoot(m map[types.Hash][]byte) types.Hash {

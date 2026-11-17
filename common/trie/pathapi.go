@@ -34,7 +34,7 @@ func leavesFromPaths(paths []Path, values [][]byte) ([]leaf, error) {
 	return ls, nil
 }
 
-// RootOfLeaves computes the full-depth-256 SMT root over a leaf set given as parallel slices
+// RootOfLeaves computes the SMT root over a leaf set given as parallel slices
 // (paths[i] holds values[i]). Empty set -> zero hash. No key hashing, no DB.
 func RootOfLeaves(paths []Path, values [][]byte) (types.Hash, error) {
 	ls, err := leavesFromPaths(paths, values)
@@ -52,6 +52,6 @@ func ProveByPath(paths []Path, values [][]byte, targetPath Path) (present bool, 
 		return false, nil, nil, err
 	}
 	sortLeaves(ls)
-	present, value, sib := proveLeaves(ls, types.Hash(targetPath))
-	return present, value, encodeProof(present, value, types.Hash(targetPath), sib), nil
+	present, value, w := proveLeaves(ls, types.Hash(targetPath))
+	return present, value, encodeProof(&w), nil
 }

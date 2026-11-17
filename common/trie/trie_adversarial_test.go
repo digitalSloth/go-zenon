@@ -1,7 +1,6 @@
 package trie
 
 import (
-	"bytes"
 	"testing"
 
 	"github.com/zenon-network/go-zenon/common/types"
@@ -26,7 +25,7 @@ func TestADV_PresentEmptyVsAbsent(t *testing.T) {
 	if rPresent == rAbsent {
 		t.Fatalf("present-empty root == absent root (%x) — empty folded into delete!", rPresent)
 	}
-	// LeafHash(path, []) must be sha3(path) and non-zero
+	// LeafHash(path, []) must be non-zero
 	lh := LeafHash(p, []byte{})
 	if lh == emptyHash {
 		t.Fatalf("LeafHash(path,[]) == zero — present-empty indistinguishable from absent")
@@ -42,23 +41,19 @@ func TestADV_ProofPresentEmptyInclusion(t *testing.T) {
 	leaves := mk(leaf{path: p, value: []byte{}})
 	root := rootOfLeaves(leaves)
 
-	present, val, sib := proveLeaves(leaves, p)
+	present, val, w := proveLeaves(leaves, p)
 	if !present {
 		t.Fatalf("present-empty key proved as ABSENT")
 	}
 	if len(val) != 0 {
 		t.Fatalf("present-empty value len = %d, want 0", len(val))
 	}
-	enc := encodeProof(present, val, p, sib)
-	d, err := decodeProof(enc)
-	if err != nil {
-		t.Fatalf("decode present-empty proof: %v", err)
+	enc := encodeProof(&w)
+	if ok, err := VerifyProofByPath(root, Path(p), []byte{}, enc); err != nil || !ok {
+		t.Fatalf("present-empty proof does not verify as inclusion: ok=%v err=%v", ok, err)
 	}
-	if !d.inclusion {
-		t.Fatalf("present-empty decoded as non-inclusion")
-	}
-	if d.reconstructRoot(d.leafHash) != root {
-		t.Fatalf("present-empty proof does not reconstruct root")
+	if ok, _ := VerifyAbsenceByPath(root, Path(p), enc); ok {
+		t.Fatalf("present-empty proof verified as absence")
 	}
 }
 
@@ -76,20 +71,16 @@ func TestADV_AbsenceThroughPopulatedSubtree(t *testing.T) {
 	var absent types.Hash
 	absent[0] = 0x00
 	absent[31] = 0x03 // sibling-occupied prefix, but slot empty
-	present, _, sib := proveLeaves(leaves, absent)
+	present, _, w := proveLeaves(leaves, absent)
 	if present {
 		t.Fatalf("absent key through populated subtree proved present")
 	}
-	enc := encodeProof(present, nil, absent, sib)
-	d, err := decodeProof(enc)
-	if err != nil {
-		t.Fatalf("decode: %v", err)
+	enc := encodeProof(&w)
+	if ok, err := VerifyAbsenceByPath(root, Path(absent), enc); err != nil || !ok {
+		t.Fatalf("absence proof does not verify against the populated root: ok=%v err=%v", ok, err)
 	}
-	if d.inclusion {
-		t.Fatalf("absence decoded as inclusion")
-	}
-	if d.reconstructRoot(emptyHash) != root {
-		t.Fatalf("absence proof does not reconstruct populated root")
+	if ok, _ := VerifyProofByPath(root, Path(absent), []byte("x"), enc); ok {
+		t.Fatalf("absence proof verified as inclusion")
 	}
 }
 
@@ -102,13 +93,12 @@ func TestADV_DoubleHashTrap(t *testing.T) {
 	p[0] = 0xAA
 	leaves := mk(leaf{path: p, value: []byte("v")})
 	root := rootOfLeaves(leaves)
-	present, val, sib := proveLeaves(leaves, p)
-	enc := encodeProof(present, val, p, sib)
+	_, val, w := proveLeaves(leaves, p)
+	enc := encodeProof(&w)
 
-	// Correct (pure) verification: decode + reconstruct, no key hashing.
-	d, _ := decodeProof(enc)
-	if d.reconstructRoot(d.leafHash) != root {
-		t.Fatalf("pure verify failed")
+	// Correct (pure) verification: no key hashing.
+	if ok, err := VerifyProofByPath(root, Path(p), val, enc); err != nil || !ok {
+		t.Fatalf("pure verify failed: ok=%v err=%v", ok, err)
 	}
 
 	// Public VerifyProof with key = path (what an L2 caller holding a derived key would do):
@@ -197,12 +187,13 @@ func TestADV_TamperValue(t *testing.T) {
 	var p types.Hash
 	p[0] = 0xAA
 	leaves := mk(leaf{path: p, value: []byte("real")})
-	present, val, sib := proveLeaves(leaves, p)
-	enc := encodeProof(present, val, p, sib)
-	// decode is fine; now reconstruct with a different "claimed" leaf hash must not match root
-	d, _ := decodeProof(enc)
-	tampered := LeafHash(p, []byte("fake"))
-	if bytes.Equal(d.leafHash[:], tampered[:]) {
-		t.Fatalf("tampered leaf hash collided")
+	root := rootOfLeaves(leaves)
+	_, val, w := proveLeaves(leaves, p)
+	enc := encodeProof(&w)
+	if ok, err := VerifyProofByPath(root, Path(p), val, enc); err != nil || !ok {
+		t.Fatalf("genuine value rejected: ok=%v err=%v", ok, err)
+	}
+	if ok, _ := VerifyProofByPath(root, Path(p), []byte("fake"), enc); ok {
+		t.Fatalf("a tampered value was accepted")
 	}
 }

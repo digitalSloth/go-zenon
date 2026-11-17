@@ -59,7 +59,7 @@ func TestProofInclusionRoundTrip(t *testing.T) {
 			t.Fatalf("verify accepted a wrong root")
 		}
 		tampered := append([]byte{}, proof...)
-		tampered[len(tampered)-1] ^= 0xff // flip the last value byte; decode rejects via leaf_hash check
+		tampered[len(tampered)-1] ^= 0xff // flip a bit of the last sibling or the level bitmap
 		if ok, _ := VerifyProof(root, []byte(k), value, tampered); ok {
 			t.Fatalf("verify accepted a tampered proof")
 		}
@@ -97,18 +97,55 @@ func TestProofAbsenceRoundTrip(t *testing.T) {
 	}
 }
 
-func TestProofRejectsReservedFlagBits(t *testing.T) {
+func TestProofRejectsUnknownKind(t *testing.T) {
 	tr, id, root := buildTree(t, map[string][]byte{string(accountKey(0x03, 0x01)): []byte("v")})
 	absent := []byte{0x09, 0x99}
 	_, proof, err := tr.Prove(id, absent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Set a reserved flag bit (bits 1..7 must be zero).
 	tampered := append([]byte{}, proof...)
-	tampered[0] |= 0x02
+	tampered[0] = 3
 	if _, err := VerifyAbsence(root, absent, tampered); err != ErrProofMalformed {
-		t.Fatalf("expected ErrProofMalformed for reserved flag bit, got %v", err)
+		t.Fatalf("expected ErrProofMalformed for kind 3, got %v", err)
+	}
+}
+
+// TestDecodeProofLengths pins the decoder's length rules at the boundaries.
+func TestDecodeProofLengths(t *testing.T) {
+	kind2 := func(levels int, tail int) []byte {
+		b := make([]byte, proofHeaderBytes+levels*types.HashSize+tail)
+		b[0] = proofKindAbsent
+		for i := 0; i < levels; i++ {
+			bitmapSet(b[1:proofHeaderBytes], i)
+			for j := 0; j < types.HashSize; j++ {
+				b[proofHeaderBytes+i*types.HashSize+j] = 1
+			}
+		}
+		return b
+	}
+	cases := []struct {
+		name  string
+		proof []byte
+		ok    bool
+	}{
+		{"empty input", nil, false},
+		{"32 bytes", make([]byte, 32), false},
+		{"kind 2, one level, 67-byte tail", kind2(1, otherLeafBytes-1), false},
+		{"kind 2, all 256 levels, 8293 bytes", kind2(256, otherLeafBytes), true},
+		{"kind 2, all 256 levels, one trailing byte", append(kind2(256, otherLeafBytes), 0), false},
+	}
+	for _, c := range cases {
+		_, err := decodeProof(c.proof)
+		if c.ok && err != nil {
+			t.Errorf("%s: unexpected error %v", c.name, err)
+		}
+		if !c.ok && err != ErrProofMalformed {
+			t.Errorf("%s: err = %v, want ErrProofMalformed", c.name, err)
+		}
+	}
+	if n := len(kind2(256, otherLeafBytes)); n != 8293 {
+		t.Fatalf("longest proof is %d bytes, want 8293", n)
 	}
 }
 
@@ -133,9 +170,9 @@ func TestProofWrongKeyRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Same proof, different key: the path check must reject it.
-	if _, err := VerifyProof(root, accountKey(0x03, 0x02), []byte("v"), proof); err != ErrProofPathMismatch {
-		t.Fatalf("expected ErrProofPathMismatch, got %v", err)
+	// Same proof, different key: the leaf hash binds the path, so the root does not match.
+	if ok, err := VerifyProof(root, accountKey(0x03, 0x02), []byte("v"), proof); ok || err != nil {
+		t.Fatalf("expected (false, nil), got (%v, %v)", ok, err)
 	}
 }
 

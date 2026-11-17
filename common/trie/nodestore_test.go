@@ -523,7 +523,7 @@ func TestNodeTreeSharedRootAcrossHeights(t *testing.T) {
 		t.Fatalf("idempotent commit produced different roots: h1=%v h2=%v", root1, root2)
 	}
 
-	// The root id is the leaf's id (single leaf → padLeaf → the leafNode's id).
+	// The root id is the leaf's id (a one-leaf root is the leaf hash).
 	// Check that refcount for the root id is ≥2.
 	rootId, err := nt.loadVersionRoot(2)
 	if err != nil {
@@ -1822,6 +1822,48 @@ func TestNodeTreeFormatMismatch(t *testing.T) {
 	}
 }
 
+// TestNodeTreeRefusesPreviousFormat verifies that a database stamped with the previous format
+// byte is refused rather than opened.
+func TestNodeTreeRefusesPreviousFormat(t *testing.T) {
+	ldb, err := leveldb.Open(storage.NewMemStorage(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ldb.Close()
+
+	if err := ldb.Put([]byte{0x05}, []byte{0x02}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewNodeTree(ldb); err != ErrFormatMismatch {
+		t.Fatalf("NewNodeTree on a previous-format DB = %v, want ErrFormatMismatch", err)
+	}
+}
+
+// TestNodeTreeProveMissingRecordIsCorrupt verifies that Prove through a deleted leaf record
+// returns ErrCorrupt rather than a proof.
+func TestNodeTreeProveMissingRecordIsCorrupt(t *testing.T) {
+	nt := newMemNodeTree(t)
+	keys := [][]byte{accountKey(0x03, 0x01), accountKey(0x03, 0x02), accountKey(0x04, 0x03)}
+	value := []byte("v")
+	p := db.NewPatch()
+	for _, k := range keys {
+		p.Put(k, value)
+	}
+	if err := nt.Update(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := nt.Commit(hh(1)); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := nt.ldb.Delete(nsNodeKey(LeafHash(types.NewHash(keys[1]), value)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := nt.Prove(hh(1), keys[1]); err != ErrCorrupt {
+		t.Fatalf("Prove through a missing record = %v, want ErrCorrupt", err)
+	}
+}
+
 // TestNodeTreeFormatVersionPersisted verifies that a fresh DB gets the format-version key written
 // and a re-open succeeds.
 func TestNodeTreeFormatVersionPersisted(t *testing.T) {
@@ -1852,43 +1894,6 @@ func TestNodeTreeFormatVersionPersisted(t *testing.T) {
 	}
 	if nt2.FrontierIdentifier().Height != 1 {
 		t.Fatalf("re-opened frontier = %d, want 1", nt2.FrontierIdentifier().Height)
-	}
-}
-
-// TestReadCtxGetRepPathFallsBackToRightId constructs a diskInternal with an empty leftId
-// directly on disk and verifies readCtx.getRepPath resolves the representative path through
-// rightId instead of returning ErrCorrupt, matching commitCtx.getRepPath's fallback.
-func TestReadCtxGetRepPathFallsBackToRightId(t *testing.T) {
-	ldb, err := leveldb.Open(storage.NewMemStorage(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ldb.Close()
-
-	dl := &diskLeaf{value: []byte("v")}
-	dl.path[0] = 0x42
-	if err := ldb.Put(nsNodeKey(dl.id()), serializeLeaf(dl), nil); err != nil {
-		t.Fatal(err)
-	}
-
-	internal := &diskInternal{
-		level:     0,
-		leftHash:  zeroHash,
-		leftId:    zeroHash,
-		rightHash: LeafHash(dl.path, dl.value),
-		rightId:   dl.id(),
-	}
-	if err := ldb.Put(nsNodeKey(internal.id()), serializeInternal(internal), nil); err != nil {
-		t.Fatal(err)
-	}
-
-	rc := &readCtx{ldb: ldb}
-	got, err := rc.getRepPath(internal)
-	if err != nil {
-		t.Fatalf("getRepPath: unexpected error %v", err)
-	}
-	if got != dl.path {
-		t.Fatalf("getRepPath: got %x want %x", got, dl.path)
 	}
 }
 
