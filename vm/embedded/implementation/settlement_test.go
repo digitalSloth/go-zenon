@@ -583,6 +583,14 @@ func TestBurnBlocks(t *testing.T) {
 	}
 }
 
+func TestBurnBlock_QSR(t *testing.T) {
+	b := burnBlock(types.QsrTokenStandard, big.NewInt(7))
+	if b.TokenStandard != types.QsrTokenStandard || b.Address != types.SettlementContract || b.ToAddress != types.TokenContract {
+		t.Fatalf("unexpected block %+v", b)
+	}
+	expectBig(t, "amount", b.Amount, 7)
+}
+
 func znnAssetId() types.Hash { return definition.AssetIdFromZTS(types.ZnnTokenStandard) }
 func qsrAssetId() types.Hash { return definition.AssetIdFromZTS(types.QsrTokenStandard) }
 
@@ -1677,8 +1685,9 @@ func TestAcceptBatch_RefundRelayBoundedByClaimedCredit(t *testing.T) {
 	}))
 
 	height := submitHeight0 + batchDelay
-	common.FailIfErr(t, registerWithdrawal(storage, height, batchDomain, 0, elements[0], tree.proof(0)))
-	err := registerWithdrawal(storage, height, batchDomain, 0, elements[1], tree.proof(1))
+	_, err := relayOutboxMessage(storage, height, batchDomain, 0, elements[0], tree.proof(0))
+	common.FailIfErr(t, err)
+	_, err = relayOutboxMessage(storage, height, batchDomain, 0, elements[1], tree.proof(1))
 	expectErr(t, "refund above the claimed credit", err, constants.ErrSettlementWithdrawalCapExceeded)
 }
 
@@ -2047,7 +2056,9 @@ func (m wmsg) encode() []byte {
 		kind = *m.kind
 	}
 	out = append(out, kind)
-	out = append(out, m.recipient[:]...)
+	if kind != 2 {
+		out = append(out, m.recipient[:]...)
+	}
 	asset := m.asset
 	if asset == types.ZeroHash {
 		asset = znnAssetId()
@@ -2071,6 +2082,11 @@ func contractMsg(input uint64, outbox uint32, to types.Address, amount int64) wm
 // refundMsg is a runtime-emitted refund (zero source contract).
 func refundMsg(input uint64, outbox uint32, to types.Address, amount int64) wmsg {
 	return wmsg{input: input, outbox: outbox, recipient: to, amount: big.NewInt(amount)}
+}
+
+// burnMsg is a kind 2 ZNN burn emitted by source.
+func burnMsg(source types.Hash, input uint64, outbox uint32, amount int64) wmsg {
+	return wmsg{source: source, input: input, outbox: outbox, kind: kindOf(2), amount: big.NewInt(amount)}
 }
 
 // testTree builds the batch-root Merkle tree level by level: leaf
@@ -2369,7 +2385,7 @@ func TestDecodeOutboxWithdrawal_DecodesFields(t *testing.T) {
 	if len(raw) != 133 {
 		t.Fatalf("encoded length %d", len(raw))
 	}
-	w, err := decodeOutboxWithdrawal(raw)
+	w, err := decodeOutboxMessage(raw)
 	common.FailIfErr(t, err)
 	if w.SourceContract != m.source || w.InputIndex != m.input || w.OutboxIndex != m.outbox ||
 		w.Recipient != m.recipient || w.AssetId != m.asset || w.Amount.Cmp(m.amount) != 0 {
@@ -2395,8 +2411,10 @@ func TestDecodeOutboxWithdrawal_Rejects(t *testing.T) {
 	toPlasma.recipient = types.PlasmaContract
 	short := good.encode()[:132]
 	long := append(good.encode(), 0)
-	kind0, kind2 := good, good
-	kind0.kind, kind2.kind = kindOf(0), kindOf(2)
+	kind0 := good
+	kind0.kind = kindOf(0)
+	kind2 := good.encode()
+	kind2[44] = 2
 
 	for _, c := range []struct {
 		name string
@@ -2406,7 +2424,7 @@ func TestDecodeOutboxWithdrawal_Rejects(t *testing.T) {
 		{"134 bytes", long},
 		{"empty", nil},
 		{"kind 0", kind0.encode()},
-		{"kind 2", kind2.encode()},
+		{"kind 2 at withdrawal length", kind2},
 		{"payload length 1", payload.encode()},
 		{"non-canonical asset", nonCanonicalMsg.encode()},
 		{"zero amount", zeroAmount.encode()},
@@ -2415,7 +2433,7 @@ func TestDecodeOutboxWithdrawal_Rejects(t *testing.T) {
 		{"plasma recipient", toPlasma.encode()},
 		{"conformance vector with payload", mustHex(t, conformanceOutboxRejected)},
 	} {
-		if _, err := decodeOutboxWithdrawal(c.raw); err != constants.ErrForbiddenParam {
+		if _, err := decodeOutboxMessage(c.raw); err != constants.ErrForbiddenParam {
 			t.Fatalf("%s: got %v want ErrForbiddenParam", c.name, err)
 		}
 	}
@@ -2429,11 +2447,11 @@ func TestDecodeOutboxWithdrawal_ConformanceVectorFields(t *testing.T) {
 	}
 	// The vector's recipient starts with the embedded-contract byte, so
 	// the payload fix alone still leaves the message unregistrable.
-	if _, err := decodeOutboxWithdrawal(raw); err != constants.ErrForbiddenParam {
+	if _, err := decodeOutboxMessage(raw); err != constants.ErrForbiddenParam {
 		t.Fatalf("embedded recipient: got %v want ErrForbiddenParam", err)
 	}
 	raw[45] = types.UserAddrByte
-	w, err := decodeOutboxWithdrawal(raw)
+	w, err := decodeOutboxMessage(raw)
 	common.FailIfErr(t, err)
 	wantRecipient := types.Address{}
 	if w.SourceContract != types.HexToHashPanic(strings.Repeat("30", 32)) || w.InputIndex != 0 || w.OutboxIndex != 0 ||
@@ -2497,9 +2515,16 @@ func seedCounters(t *testing.T, storage db.DB, domain uint32, asset types.Hash, 
 	}).Save(storage))
 }
 
-func (f *relayFixture) relay(t *testing.T, height uint64, i int) error {
+func (f *relayFixture) relay(t *testing.T, height uint64, i int) ([]*nom.AccountBlock, error) {
 	t.Helper()
-	return registerWithdrawal(f.storage, height, relayDomain, relayBatch, f.elements[i], f.tree.proof(i))
+	return relayOutboxMessage(f.storage, height, relayDomain, relayBatch, f.elements[i], f.tree.proof(i))
+}
+
+// relayErr relays message i and drops the descendant blocks.
+func (f *relayFixture) relayErr(t *testing.T, height uint64, i int) error {
+	t.Helper()
+	_, err := f.relay(t, height, i)
+	return err
 }
 
 func countersOf(t *testing.T, storage db.DB, domain uint32, asset types.Hash) (deposited, reserve, released int64) {
@@ -2519,7 +2544,7 @@ func (f *relayFixture) relayState(t *testing.T) string {
 	common.FailIfErr(t, err)
 	processed := ""
 	for _, m := range f.elements {
-		w, err := decodeOutboxWithdrawal(m)
+		w, err := decodeOutboxMessage(m)
 		if err != nil {
 			continue
 		}
@@ -2538,7 +2563,11 @@ func (f *relayFixture) relayState(t *testing.T) string {
 func (f *relayFixture) expectRejected(t *testing.T, label string, height uint64, i int, want error) {
 	t.Helper()
 	before := f.relayState(t)
-	expectErr(t, label, f.relay(t, height, i), want)
+	blocks, err := f.relay(t, height, i)
+	expectErr(t, label, err, want)
+	if blocks != nil {
+		t.Fatalf("%s: rejected relay returned %d blocks", label, len(blocks))
+	}
 	if after := f.relayState(t); after != before {
 		t.Fatalf("%s: rejected relay changed state: %s -> %s", label, before, after)
 	}
@@ -2553,7 +2582,7 @@ func (f *relayFixture) totals(t *testing.T) (contract, refund int64) {
 
 func TestRegisterWithdrawal_RegistersAndEnqueues(t *testing.T) {
 	f := newRelayFixture(t, 1000, 500, contractMsg(3, 4, relayRecipientA, 40))
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 0))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 0))
 
 	_, reserve, released := countersOf(t, f.storage, relayDomain, znnAssetId())
 	if reserve != 40 || released != 0 {
@@ -2578,13 +2607,13 @@ func TestRegisterWithdrawal_RegistersAndEnqueues(t *testing.T) {
 func TestRegisterWithdrawal_FinalityIsTheOnlyTimeGate(t *testing.T) {
 	f := newRelayFixture(t, 1000, 500, contractMsg(0, 0, relayRecipientA, 1))
 	f.expectRejected(t, "before finality", relayFinalizeAt-1, 0, constants.ErrForbiddenParam)
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 0))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 0))
 }
 
 func TestRegisterWithdrawal_RejectsMalformedMessage(t *testing.T) {
 	f := newRelayFixture(t, 1000, 500, contractMsg(0, 0, relayRecipientA, 1))
 	short := f.elements[0][:132]
-	err := registerWithdrawal(f.storage, relayFinalizeAt, relayDomain, relayBatch, short, f.tree.proof(0))
+	_, err := relayOutboxMessage(f.storage, relayFinalizeAt, relayDomain, relayBatch, short, f.tree.proof(0))
 	expectErr(t, "short message", err, constants.ErrForbiddenParam)
 }
 
@@ -2594,10 +2623,10 @@ func TestRegisterWithdrawal_MissingBatch(t *testing.T) {
 		domain uint32
 		batch  uint64
 	}{{relayDomain, 1}, {2, relayBatch}, {99, 99}} {
-		err := registerWithdrawal(f.storage, relayFinalizeAt, c.domain, c.batch, f.elements[0], f.tree.proof(0))
+		_, err := relayOutboxMessage(f.storage, relayFinalizeAt, c.domain, c.batch, f.elements[0], f.tree.proof(0))
 		expectErr(t, "missing batch", err, constants.ErrForbiddenParam)
 	}
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 0))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 0))
 }
 
 func TestRegisterWithdrawal_ProofBoundToDomainAndBatch(t *testing.T) {
@@ -2608,13 +2637,13 @@ func TestRegisterWithdrawal_ProofBoundToDomainAndBatch(t *testing.T) {
 	}
 	before := f.relayState(t)
 	for _, key := range []definition.BatchEntryKey{{DomainId: 2, BatchId: 0}, {DomainId: relayDomain, BatchId: 1}} {
-		err := registerWithdrawal(f.storage, relayFinalizeAt, key.DomainId, key.BatchId, f.elements[0], f.tree.proof(0))
+		_, err := relayOutboxMessage(f.storage, relayFinalizeAt, key.DomainId, key.BatchId, f.elements[0], f.tree.proof(0))
 		expectErr(t, "mismatched domain or batch", err, constants.ErrForbiddenParam)
 	}
 	if f.relayState(t) != before {
 		t.Fatal("mismatched relay changed state")
 	}
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 0))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 0))
 }
 
 func TestRegisterWithdrawal_RejectsBadProofs(t *testing.T) {
@@ -2635,18 +2664,18 @@ func TestRegisterWithdrawal_RejectsBadProofs(t *testing.T) {
 		{"side 2", proofOf(1, step(2, rootOf(1)))},
 	} {
 		before := f.relayState(t)
-		err := registerWithdrawal(f.storage, relayFinalizeAt, relayDomain, relayBatch, f.elements[0], c.proof)
+		_, err := relayOutboxMessage(f.storage, relayFinalizeAt, relayDomain, relayBatch, f.elements[0], c.proof)
 		expectErr(t, c.name, err, constants.ErrForbiddenParam)
 		if f.relayState(t) != before {
 			t.Fatalf("%s: state changed", c.name)
 		}
 	}
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 0))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 0))
 }
 
 func TestRegisterWithdrawal_Replay(t *testing.T) {
 	f := newRelayFixture(t, 1000, 500, contractMsg(0, 0, relayRecipientA, 40))
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 0))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 0))
 	f.expectRejected(t, "replay", relayFinalizeAt+5, 0, constants.ErrSettlementOutboxProcessed)
 	meta, err := definition.GetReleaseQueueMeta(f.storage, relayDomain)
 	common.FailIfErr(t, err)
@@ -2664,7 +2693,7 @@ func TestRegisterWithdrawal_InertMessagesRecordNothing(t *testing.T) {
 	// The tree commits to the inert messages, so each proof is valid and
 	// only the message rules reject them.
 	for i, name := range []string{"embedded recipient", "zero amount", "kind 0"} {
-		err := f.relay(t, relayFinalizeAt, i)
+		err := f.relayErr(t, relayFinalizeAt, i)
 		expectErr(t, name, err, constants.ErrForbiddenParam)
 	}
 	if got := f.relayState(t); got != "500/0/0 head=0 tail=0 contract=0 refund=0 processed=" {
@@ -2682,8 +2711,8 @@ func TestRegisterWithdrawal_InertMessagesRecordNothing(t *testing.T) {
 func TestRegisterWithdrawal_ContractCap(t *testing.T) {
 	f := newRelayFixture(t, 100, 500,
 		contractMsg(0, 0, relayRecipientA, 60), contractMsg(1, 0, relayRecipientA, 40), contractMsg(2, 0, relayRecipientA, 1))
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 0))
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 1)) // exactly at the cap
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 0))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 1)) // exactly at the cap
 	f.expectRejected(t, "one unit above the cap", relayFinalizeAt, 2, constants.ErrSettlementWithdrawalCapExceeded)
 	if contract, _ := f.totals(t); contract != 100 {
 		t.Fatalf("contract total %d", contract)
@@ -2695,8 +2724,8 @@ func TestRegisterWithdrawal_RefundCapIsDepositCredit(t *testing.T) {
 	// credit; the contract cap is far below it.
 	f := newRelayFixture(t, 10, 500,
 		refundMsg(0, 0, relayRecipientA, 100), refundMsg(1, 0, relayRecipientB, 50), refundMsg(2, 0, relayRecipientA, 1))
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 0)) // 100 > MaxBatchWithdrawal 10, still accepted
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 1)) // exactly 150
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 0)) // 100 > MaxBatchWithdrawal 10, still accepted
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 1)) // exactly 150
 	f.expectRejected(t, "one unit above the credit", relayFinalizeAt, 2, constants.ErrSettlementWithdrawalCapExceeded)
 	if contract, refund := f.totals(t); contract != 0 || refund != 150 {
 		t.Fatalf("totals: %d/%d", contract, refund)
@@ -2709,7 +2738,7 @@ func TestRegisterWithdrawal_RefundInUnlistedAssetHasZeroCap(t *testing.T) {
 	f := newRelayFixture(t, 1000, 500, m)
 	seedCounters(t, f.storage, relayDomain, qsrAssetId(), 500, 0, 0)
 	before := f.relayState(t)
-	expectErr(t, "unlisted asset refund", f.relay(t, relayFinalizeAt, 0), constants.ErrSettlementWithdrawalCapExceeded)
+	expectErr(t, "unlisted asset refund", f.relayErr(t, relayFinalizeAt, 0), constants.ErrSettlementWithdrawalCapExceeded)
 	if f.relayState(t) != before {
 		t.Fatal("state changed")
 	}
@@ -2725,8 +2754,8 @@ func TestRegisterWithdrawal_ContractWithdrawalNeedsAssetConfig(t *testing.T) {
 func TestRegisterWithdrawal_RefundAndContractTotalsAreSeparate(t *testing.T) {
 	f := newRelayFixture(t, 100, 500,
 		contractMsg(0, 0, relayRecipientA, 100), refundMsg(1, 0, relayRecipientB, 150), contractMsg(2, 0, relayRecipientA, 1), refundMsg(3, 0, relayRecipientB, 1))
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 0))
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 1))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 0))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 1))
 	if contract, refund := f.totals(t); contract != 100 || refund != 150 {
 		t.Fatalf("totals: %d/%d", contract, refund)
 	}
@@ -2737,7 +2766,7 @@ func TestRegisterWithdrawal_RefundAndContractTotalsAreSeparate(t *testing.T) {
 func TestRegisterWithdrawal_TotalsArePerBatchAndAsset(t *testing.T) {
 	zeroCredit := wmsg{source: testHash(0x77), input: 0, outbox: 0, recipient: relayRecipientA, amount: big.NewInt(100)}
 	f := newRelayFixture(t, 100, 500, zeroCredit)
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 0))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 0))
 
 	// A second batch with the same message shape starts from zero.
 	second := encodeAll(contractMsg(5, 0, relayRecipientA, 100))
@@ -2746,7 +2775,8 @@ func TestRegisterWithdrawal_TotalsArePerBatchAndAsset(t *testing.T) {
 		BatchEntryKey: definition.BatchEntryKey{DomainId: relayDomain, BatchId: 1},
 		OutboxRoot:    tree2.root(), FinalizeAtHeight: 1, AssetFlowSummary: flowSummary(),
 	}).Save(f.storage))
-	common.FailIfErr(t, registerWithdrawal(f.storage, relayFinalizeAt, relayDomain, 1, second[0], tree2.proof(0)))
+	_, err := relayOutboxMessage(f.storage, relayFinalizeAt, relayDomain, 1, second[0], tree2.proof(0))
+	common.FailIfErr(t, err)
 
 	// A second asset starts from zero too.
 	qsr := contractMsg(6, 0, relayRecipientA, 100)
@@ -2759,25 +2789,26 @@ func TestRegisterWithdrawal_TotalsArePerBatchAndAsset(t *testing.T) {
 	}).Save(f.storage))
 	common.FailIfErr(t, (&definition.AssetConfig{DomainId: relayDomain, AssetId: qsrAssetId(), MaxBatchWithdrawal: big.NewInt(100)}).Save(f.storage))
 	seedCounters(t, f.storage, relayDomain, qsrAssetId(), 500, 0, 0)
-	common.FailIfErr(t, registerWithdrawal(f.storage, relayFinalizeAt, relayDomain, 2, third[0], tree3.proof(0)))
+	_, err = relayOutboxMessage(f.storage, relayFinalizeAt, relayDomain, 2, third[0], tree3.proof(0))
+	common.FailIfErr(t, err)
 }
 
 func TestRegisterWithdrawal_InputIndexOutsideBatchRangeIsAccepted(t *testing.T) {
 	f := newRelayFixture(t, 1000, 500, contractMsg(1<<40, 7, relayRecipientA, 1))
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 0))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 0))
 }
 
 func TestRegisterWithdrawal_ConservationViolation(t *testing.T) {
 	// The cap has room (1000), custody does not (30 deposited).
 	f := newRelayFixture(t, 1000, 30, contractMsg(0, 0, relayRecipientA, 20), contractMsg(1, 0, relayRecipientA, 11))
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 0))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 0))
 	f.expectRejected(t, "reserve above custody", relayFinalizeAt, 1, constants.ErrSettlementConservationViolated)
 	// Released funds count against custody too.
 	seedCounters(t, f.storage, relayDomain, znnAssetId(), 30, 20, 10)
 	f.expectRejected(t, "released plus reserved above custody", relayFinalizeAt, 1, constants.ErrSettlementConservationViolated)
 	// The id stays free: more custody lets the same relay through.
 	seedCounters(t, f.storage, relayDomain, znnAssetId(), 41, 20, 0)
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 1))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 1))
 }
 
 func TestRegisterWithdrawal_RelayPause(t *testing.T) {
@@ -2800,7 +2831,7 @@ func TestRegisterWithdrawal_RelayPause(t *testing.T) {
 		c.pause(f.storage)
 		if c.blocked {
 			f.expectRejected(t, c.name, relayFinalizeAt, 0, constants.ErrSettlementRelayPaused)
-		} else if err := f.relay(t, relayFinalizeAt, 0); err != nil {
+		} else if err := f.relayErr(t, relayFinalizeAt, 0); err != nil {
 			t.Fatalf("%s: %v", c.name, err)
 		}
 	}
@@ -2809,7 +2840,7 @@ func TestRegisterWithdrawal_RelayPause(t *testing.T) {
 func TestRegisterWithdrawal_PausedDomainStatusStillRegisters(t *testing.T) {
 	f := newRelayFixture(t, 1000, 500, contractMsg(0, 0, relayRecipientA, 5))
 	common.FailIfErr(t, (&definition.DomainRecord{DomainRecordKey: definition.DomainRecordKey{DomainId: relayDomain}, DomainClass: 1, Status: definition.DomainStatusPaused}).Save(f.storage))
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 0))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 0))
 }
 
 func TestRegisterWithdrawal_MessagesOfOneBatchRegisterIndependently(t *testing.T) {
@@ -2819,7 +2850,7 @@ func TestRegisterWithdrawal_MessagesOfOneBatchRegisterIndependently(t *testing.T
 	}
 	f := newRelayFixture(t, 1000, 500, msgs...)
 	for i := range msgs {
-		common.FailIfErr(t, f.relay(t, relayFinalizeAt, i))
+		common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, i))
 	}
 	if _, reserve, _ := countersOf(t, f.storage, relayDomain, znnAssetId()); reserve != 15 {
 		t.Fatalf("reserve %d", reserve)
@@ -2840,7 +2871,7 @@ func releaseFixture(t *testing.T, n int) *relayFixture {
 	}
 	f := newRelayFixture(t, 1000, 1000, msgs...)
 	for i := range msgs {
-		common.FailIfErr(t, f.relay(t, relayFinalizeAt, i))
+		common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, i))
 	}
 	return f
 }
@@ -2917,7 +2948,7 @@ func TestReleaseWithdrawals_EmptyQueueLeavesRateLimitUntouched(t *testing.T) {
 		t.Fatalf("empty call stamped the rate limit at %d", limit.Height)
 	}
 	// The next release is not delayed by the failed call.
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 0))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 0))
 	sends, err := releaseWithdrawals(f.storage, 701, relayDomain)
 	common.FailIfErr(t, err)
 	if len(sends) != 1 {
@@ -2962,7 +2993,7 @@ func TestReleaseWithdrawals_MixedAssetsInOrder(t *testing.T) {
 	common.FailIfErr(t, (&definition.AssetConfig{DomainId: relayDomain, AssetId: qsrAssetId(), MaxBatchWithdrawal: big.NewInt(100)}).Save(f.storage))
 	seedCounters(t, f.storage, relayDomain, qsrAssetId(), 50, 0, 0)
 	for i := 0; i < 3; i++ {
-		common.FailIfErr(t, f.relay(t, relayFinalizeAt, i))
+		common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, i))
 	}
 
 	sends, err := releaseWithdrawals(f.storage, 10, relayDomain)
@@ -3056,6 +3087,16 @@ func TestSettlementRelayMessageValidateSendBlock(t *testing.T) {
 	expectErr(t, "attached amount", method.ValidateSendBlock(block(1, good, nil)), constants.ErrInvalidTokenOrAmount)
 	expectErr(t, "malformed message", method.ValidateSendBlock(block(0, good[:132], nil)), constants.ErrForbiddenParam)
 	expectErr(t, "garbage data", method.ValidateSendBlock(&nom.AccountBlock{Amount: big.NewInt(0), Data: []byte{1, 2, 3}}), constants.ErrUnpackError)
+
+	burn := burnMsg(testHash(0x77), 0, 0, 5).encode()
+	common.FailIfErr(t, method.ValidateSendBlock(block(0, burn, nil)))
+	expectErr(t, "112-byte burn", method.ValidateSendBlock(block(0, burn[:112], nil)), constants.ErrForbiddenParam)
+
+	plasma, err := method.GetPlasma(&constants.PlasmaTable{EmbeddedSimple: 1, EmbeddedWWithdraw: 2})
+	common.FailIfErr(t, err)
+	if plasma != 2 {
+		t.Fatalf("plasma %d, want the EmbeddedWWithdraw tier", plasma)
+	}
 }
 
 type leafField struct {
@@ -3471,4 +3512,122 @@ func TestCustodyDeposit_FirstDepositAtBoundIsAcceptedAndPastItRejected(t *testin
 	if counters.TotalDeposited.Sign() != 0 {
 		t.Fatalf("expected counters unchanged, got %v", counters.TotalDeposited)
 	}
+}
+
+func TestDecodeOutboxMessage_Burn(t *testing.T) {
+	m := burnMsg(testHash(0x55), 0x0102030405060708, 0x0A0B0C0D, 0)
+	m.asset = qsrAssetId()
+	m.amount = new(big.Int).Lsh(big.NewInt(3), 130)
+	raw := m.encode()
+	if len(raw) != 113 {
+		t.Fatalf("encoded length %d", len(raw))
+	}
+	b, err := decodeOutboxMessage(raw)
+	common.FailIfErr(t, err)
+	if b.Kind != 2 || b.SourceContract != m.source || b.InputIndex != m.input || b.OutboxIndex != m.outbox ||
+		b.Recipient != (types.Address{}) || b.AssetId != m.asset || b.Amount.Cmp(m.amount) != 0 {
+		t.Fatalf("decoded fields mismatch: %+v", b)
+	}
+
+	good := burnMsg(testHash(0x55), 1, 2, 5)
+	nonCanonical := znnAssetId()
+	nonCanonical[0] = 1
+	nonCanonicalMsg := good
+	nonCanonicalMsg.asset = nonCanonical
+	zeroAmount := good
+	zeroAmount.amount = big.NewInt(0)
+	payload := good
+	payload.payloadLen = 1
+	kind3 := good.encode()
+	kind3[44] = 3
+	for _, c := range []struct {
+		name string
+		raw  []byte
+	}{
+		{"112 bytes", good.encode()[:112]},
+		{"114 bytes", append(good.encode(), 0)},
+		{"44 bytes", good.encode()[:44]},
+		{"payload length 1", payload.encode()},
+		{"non-canonical asset", nonCanonicalMsg.encode()},
+		{"zero amount", zeroAmount.encode()},
+		{"kind 3", kind3},
+	} {
+		if _, err := decodeOutboxMessage(c.raw); err != constants.ErrForbiddenParam {
+			t.Fatalf("%s: got %v want ErrForbiddenParam", c.name, err)
+		}
+	}
+}
+
+func TestRelayOutboxMessage_BurnAccepted(t *testing.T) {
+	f := newRelayFixture(t, 1000, 500, burnMsg(testHash(0x77), 3, 0, 40))
+	blocks, err := f.relay(t, relayFinalizeAt, 0)
+	common.FailIfErr(t, err)
+	if len(blocks) != 1 {
+		t.Fatalf("expected one block, got %d", len(blocks))
+	}
+	want := burnBlock(types.ZnnTokenStandard, big.NewInt(40))
+	got := blocks[0]
+	if got.Address != want.Address || got.ToAddress != want.ToAddress || got.BlockType != want.BlockType ||
+		got.TokenStandard != want.TokenStandard || got.Amount.Cmp(want.Amount) != 0 || !bytes.Equal(got.Data, want.Data) {
+		t.Fatalf("burn block mismatch: %+v", got)
+	}
+	if deposited, reserve, released := countersOf(t, f.storage, relayDomain, znnAssetId()); deposited != 500 || reserve != 0 || released != 40 {
+		t.Fatalf("counters: %d/%d/%d", deposited, reserve, released)
+	}
+	if contract, refund := f.totals(t); contract != 40 || refund != 0 {
+		t.Fatalf("totals: %d/%d", contract, refund)
+	}
+	processed, err := definition.IsOutboxProcessed(f.storage, outboxId(relayDomain, relayBatch, 3, 0))
+	common.FailIfErr(t, err)
+	if !processed {
+		t.Fatal("outboxId not recorded")
+	}
+	meta, err := definition.GetReleaseQueueMeta(f.storage, relayDomain)
+	common.FailIfErr(t, err)
+	if meta.Head != meta.Tail {
+		t.Fatal("a burn joined the release queue")
+	}
+
+	before := f.relayState(t)
+	blocks, err = f.relay(t, relayFinalizeAt, 0)
+	expectErr(t, "second relay", err, constants.ErrSettlementOutboxProcessed)
+	if blocks != nil || f.relayState(t) != before {
+		t.Fatal("second relay changed state or returned blocks")
+	}
+}
+
+func TestRelayOutboxMessage_BurnSharesContractCap(t *testing.T) {
+	f := newRelayFixture(t, 100, 500,
+		contractMsg(0, 0, relayRecipientA, 60), burnMsg(types.ZeroHash, 1, 0, 40), burnMsg(testHash(0x77), 2, 0, 1))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 0))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 1))
+	if contract, refund := f.totals(t); contract != 100 || refund != 0 {
+		t.Fatalf("totals: %d/%d", contract, refund)
+	}
+	f.expectRejected(t, "over the cap", relayFinalizeAt, 2, constants.ErrSettlementWithdrawalCapExceeded)
+}
+
+func TestRelayOutboxMessage_BurnRejections(t *testing.T) {
+	f := newRelayFixture(t, 1000, 500, burnMsg(testHash(0x77), 0, 0, 40))
+	f.expectRejected(t, "before finality", relayFinalizeAt-1, 0, constants.ErrForbiddenParam)
+
+	common.FailIfErr(t, (&definition.PauseState{RelayPaused: true}).SaveDomain(f.storage, relayDomain))
+	f.expectRejected(t, "domain relay pause", relayFinalizeAt, 0, constants.ErrSettlementRelayPaused)
+	common.FailIfErr(t, (&definition.PauseState{RelayPaused: true}).SaveGlobal(f.storage))
+	common.FailIfErr(t, (&definition.PauseState{}).SaveDomain(f.storage, relayDomain))
+	f.expectRejected(t, "global relay pause", relayFinalizeAt, 0, constants.ErrSettlementRelayPaused)
+	common.FailIfErr(t, (&definition.PauseState{SubmitPaused: true}).SaveGlobal(f.storage))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 0))
+
+	short := newRelayFixture(t, 1000, 30, burnMsg(testHash(0x77), 0, 0, 40))
+	short.expectRejected(t, "conservation", relayFinalizeAt, 0, constants.ErrSettlementConservationViolated)
+
+	zero := newRelayFixture(t, 1000, 500, burnMsg(testHash(0x77), 0, 0, 0))
+	zero.expectRejected(t, "zero amount", relayFinalizeAt, 0, constants.ErrForbiddenParam)
+
+	qsr := burnMsg(testHash(0x77), 0, 0, 5)
+	qsr.asset = qsrAssetId()
+	noConfig := newRelayFixture(t, 1000, 500, qsr)
+	seedCounters(t, noConfig.storage, relayDomain, qsrAssetId(), 500, 0, 0)
+	noConfig.expectRejected(t, "no asset config", relayFinalizeAt, 0, constants.ErrForbiddenParam)
 }

@@ -2240,6 +2240,20 @@ func outboxMessage(source types.Hash, input uint64, outbox uint32, to types.Addr
 	return binary.BigEndian.AppendUint32(out, 0)
 }
 
+// outboxBurn encodes a 113-byte kind 2 outbox message burning ZNN with
+// an empty payload.
+func outboxBurn(source types.Hash, input uint64, outbox uint32, amount int64) []byte {
+	out := append([]byte{}, source.Bytes()...)
+	out = binary.BigEndian.AppendUint64(out, input)
+	out = binary.BigEndian.AppendUint32(out, outbox)
+	out = append(out, 2)
+	out = append(out, assetIdFor(types.ZnnTokenStandard).Bytes()...)
+	var word [32]byte
+	big.NewInt(amount).FillBytes(word[:])
+	out = append(out, word[:]...)
+	return binary.BigEndian.AppendUint32(out, 0)
+}
+
 // outboxTree builds the three-leaf batch-root Merkle tree: the third leaf is
 // promoted past the first level and carries a one-step proof.
 func outboxTree(leaves [][]byte) (root types.Hash, proofs [][]byte) {
@@ -2297,6 +2311,16 @@ type withdrawalSetup struct {
 // three messages: a full refund of 100 to User2, a contract withdrawal
 // of 10 to User4 and a partial refund of 30 to User3.
 func newWithdrawalZenon(t *testing.T) *withdrawalSetup {
+	return newOutboxZenon(t, [][]byte{
+		outboxMessage(types.ZeroHash, 0, 0, g.User2.Address, 100),
+		outboxMessage(hashFromByteForTest(0x77), 1, 0, g.User4.Address, 10),
+		outboxMessage(types.ZeroHash, 1, 1, g.User3.Address, 30),
+	})
+}
+
+// newOutboxZenon runs the newWithdrawalZenon setup over the given three
+// outbox leaves.
+func newOutboxZenon(t *testing.T, leaves [][]byte) *withdrawalSetup {
 	z := newSettlementZenon(t)
 	constants.MinSoftDelay = 10
 	constants.MinAdministratorDelay = 10
@@ -2315,11 +2339,6 @@ func newWithdrawalZenon(t *testing.T) *withdrawalSetup {
 	settlementCall(t, z, depositStep(g.User2.Address, types.ZnnTokenStandard, 100, 1, target, 5000), nil)
 	settlementCall(t, z, depositStep(g.User3.Address, types.ZnnTokenStandard, 50, 1, target, 5000), nil)
 
-	leaves := [][]byte{
-		outboxMessage(types.ZeroHash, 0, 0, g.User2.Address, 100),
-		outboxMessage(hashFromByteForTest(0x77), 1, 0, g.User4.Address, 10),
-		outboxMessage(types.ZeroHash, 1, 1, g.User3.Address, 30),
-	}
 	root, proofs := outboxTree(leaves)
 	commitment := batchCommitment(1, 0, 0, 1, types.ZeroHash, hashFromByteForTest(0x51), g.User1.Address, withdrawalFlowSummary(150, 140))
 	copy(commitment[130:162], root.Bytes())
@@ -2412,6 +2431,38 @@ func TestSettlement_RelayMessage_RegistersAndReleasesRefundsAndWithdrawals(t *te
 	// registered message stays registered.
 	settlementCall(t, z, releaseWithdrawalsStep(g.User1.Address, 1), constants.ErrNothingToWithdraw)
 	w.relay(t, 0, constants.ErrSettlementOutboxProcessed)
+}
+
+func TestSettlement_RelayMessage_BurnsAtRelay(t *testing.T) {
+	w := newOutboxZenon(t, [][]byte{
+		outboxMessage(types.ZeroHash, 0, 0, g.User2.Address, 100),
+		outboxBurn(hashFromByteForTest(0x77), 1, 0, 10),
+		outboxMessage(types.ZeroHash, 1, 1, g.User3.Address, 30),
+	})
+	z := w.z
+	w.finalize(t)
+	supply := func() *big.Int {
+		info, err := z.Chain().GetFrontierMomentumStore().GetTokenInfoByTs(types.ZnnTokenStandard)
+		common.FailIfErr(t, err)
+		return info.TotalSupply
+	}
+	before := supply()
+
+	// The Token contract logs the burn.
+	z.SaveLogs(common.EmbeddedLogger)
+	w.relay(t, 1, nil)
+	advanceMomentums(t, z, 2)
+
+	if c := w.counters(t); c.TotalReleased.Int64() != 10 || c.PendingWithdrawalReserve.Sign() != 0 {
+		t.Fatalf("counters after burn relay: %+v", c)
+	}
+	if w.queued(t) != 0 {
+		t.Fatal("a burn joined the release queue")
+	}
+	if fell := new(big.Int).Sub(before, supply()); fell.Int64() != 10 {
+		t.Fatalf("ZNN total supply fell by %s, want 10", fell)
+	}
+	w.relay(t, 1, constants.ErrSettlementOutboxProcessed)
 }
 
 func TestSettlement_RelayMessage_RelayPauseHaltsRegistrationAndRelease(t *testing.T) {
