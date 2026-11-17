@@ -45,8 +45,8 @@ func TestDumpSettlementSdkFixture(t *testing.T) {
 		{Method: "Update", Args: nil},
 		{Method: "CollectReward", Args: nil},
 		{Method: "ReleaseWithdrawals", Args: []interface{}{uint32(7)}},
-		{Method: "RegisterExecutor", Args: []interface{}{"pillar-one", addr}},
-		{Method: "SetPeripheryConfig", Args: []interface{}{big1, big2}},
+		{Method: "RegisterExecutor", Args: []interface{}{addr}},
+		{Method: "SetPeripheryConfig", Args: []interface{}{big1, big2, uint64(60)}},
 		{Method: "RegisterDomain", Args: []interface{}{uint32(3), uint8(0), uint8(0), hashA, runtimeConfigA, uint8(0), uint8(2), uint8(0), bytesA, bytesB, uint8(2), uint8(0), uint8(2), uint8(0), uint64(100800), uint64(201600)}},
 		{Method: "SetDomainConfig", Args: []interface{}{uint32(3), uint64(100800), uint64(201600)}},
 		{Method: "SetAssetConfig", Args: []interface{}{uint32(3), hashB, big1}},
@@ -84,8 +84,7 @@ func TestDumpSettlementSdkFixture(t *testing.T) {
 		"SetAssetConfig":      hashHex(common.Uint32ToBytes(3), hashB.Bytes(), common.BigIntToBytes(big1)),
 		"SetApprovedDAModes":  hashHex(common.Uint32ToBytes(3), []byte{0}),
 		"InitiateEscapeHatch": hashHex(common.Uint32ToBytes(3)),
-		"RegisterExecutor":    hashHex([]byte("pillar-one"), addr.Bytes()),
-		"SetPeripheryConfig":  hashHex(common.BigIntToBytes(big1), common.BigIntToBytes(big2)),
+		"SetPeripheryConfig":  hashHex(common.BigIntToBytes(big1), common.BigIntToBytes(big2), common.Uint64ToBytes(60)),
 	}
 
 	fixture := map[string]interface{}{

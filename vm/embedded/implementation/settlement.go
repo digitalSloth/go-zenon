@@ -858,7 +858,10 @@ func ProposerPrimary(set []*definition.ExecutorSetMember, activePillars []*defin
 // checkProposerEntitlement checks that pillar may submit record's next
 // batch at height: it is the primary, or the fallback is open. It
 // returns the primary the batch marks timed-out, or nil when it marks
-// nobody. It writes nothing.
+// nobody. The primary is marked only when it has held the role for the
+// fallback delay: the time since the latest of the backlog start, the
+// start of the epoch and the last change to the rotation. It writes
+// nothing.
 func checkProposerEntitlement(storage db.DB, set []*definition.ExecutorSetMember, record *definition.DomainRecord, height uint64, activePillars []*definition.PillarInfo, pillar string) (*definition.ExecutorSetMember, error) {
 	primary := ProposerPrimary(set, activePillars, record.DomainId, feeEpochOf(height))
 	if primary != nil && primary.PillarName == pillar {
@@ -875,6 +878,15 @@ func checkProposerEntitlement(storage db.DB, set []*definition.ExecutorSetMember
 		return nil, constants.ErrPermissionDenied
 	}
 	if height-record.ActivationHeight < constants.DomainActivationGrace {
+		return nil, nil
+	}
+	tenureStart := max(record.BacklogSinceHeight, height/constants.FeeEpochMomentums*constants.FeeEpochMomentums)
+	changed, err := definition.GetRotationChangedHeight(storage)
+	if err != nil {
+		return nil, err
+	}
+	tenureStart = max(tenureStart, changed)
+	if height < tenureStart || height-tenureStart < config.FallbackDelay {
 		return nil, nil
 	}
 	return primary, nil
@@ -1180,6 +1192,7 @@ func (p *SettlementRegisterExecutorMethod) ReceiveBlock(context vm_context.Accou
 	member.RegistrationHeight = frontier.Height
 	member.Status = definition.ExecutorStatusActive
 	common.DealWithErr(member.Save(context.Storage()))
+	common.DealWithErr(definition.SetRotationChangedHeight(context.Storage(), frontier.Height))
 	return nil, nil
 }
 
@@ -1799,6 +1812,11 @@ func acceptBatch(storage db.DB, height uint64, activePillars []*definition.Pilla
 	}
 	if err := record.Save(storage); err != nil {
 		return err
+	}
+	if toMark != nil || submitter.TimedOut {
+		if err := definition.SetRotationChangedHeight(storage, height); err != nil {
+			return err
+		}
 	}
 	if toMark != nil {
 		toMark.TimedOut = true

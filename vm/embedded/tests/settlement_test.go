@@ -881,6 +881,9 @@ func TestSettlement_RegisterExecutor_ProducerRegistersAndReplaces(t *testing.T) 
 	if len(set) != 1 || set[0].ExecutorAddress != g.User2.Address {
 		t.Fatalf("expected one member with the new address, got %+v", set)
 	}
+	if changed, err := definition.GetRotationChangedHeight(settlementStorage(t, z)); err != nil || changed != set[0].RegistrationHeight {
+		t.Fatalf("rotation changed height %d (%v) want %d", changed, err, set[0].RegistrationHeight)
+	}
 
 	settlementCall(t, z, registerExecutorStep(g.Pillar2.Address, g.User2.Address), constants.ErrForbiddenParam)
 	settlementCall(t, z, registerExecutorStep(g.Pillar2.Address, g.User3.Address), nil)
@@ -902,6 +905,8 @@ func TestSettlement_SetPeripheryConfig_BoundsAndAdminGate(t *testing.T) {
 	settlementRejectedAtSend(z, setPeripheryConfigStep(g.User5.Address, new(big.Int).Add(ceiling, big.NewInt(1)), ok, constants.FallbackDelayMin))
 	settlementRejectedAtSend(z, setPeripheryConfigStep(g.User5.Address, ok, new(big.Int).Add(constants.ZnnPerByteOfStateCeiling, big.NewInt(1)), constants.FallbackDelayMin))
 
+	settlementRejectedAtSend(z, setPeripheryConfigStep(g.User5.Address, ok, ok, constants.FallbackDelayMin-1))
+
 	settlementCall(t, z, setPeripheryConfigStep(g.User1.Address, ok, ok, constants.FallbackDelayMin), constants.ErrPermissionDenied)
 }
 
@@ -909,18 +914,25 @@ func TestSettlement_SetPeripheryConfig_TimeChallenge(t *testing.T) {
 	z := newSettlementZenon(t)
 	constants.MinSoftDelay = 10
 	payload, state := big.NewInt(5), big.NewInt(9)
+	delay := constants.FallbackDelayMin + 7
 
-	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, payload, state, constants.FallbackDelayMin), nil)
+	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, payload, state, delay), nil)
 	if _, err := definition.GetPeripheryConfig(settlementStorage(t, z)); err != constants.ErrDataNonExistent {
 		t.Fatalf("expected no config while pending, got err %v", err)
 	}
-	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, payload, state, constants.FallbackDelayMin), constants.ErrTimeChallengeNotDue)
+	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, payload, state, delay), constants.ErrTimeChallengeNotDue)
 
 	advanceMomentums(t, z, constants.MinSoftDelay)
-	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, payload, state, constants.FallbackDelayMin), nil)
+	// a different fallbackDelay is a different challenge: it does not apply
+	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, payload, state, delay+1), nil)
+	if _, err := definition.GetPeripheryConfig(settlementStorage(t, z)); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no config after a changed fallbackDelay, got err %v", err)
+	}
+	advanceMomentums(t, z, constants.MinSoftDelay)
+	settlementCall(t, z, setPeripheryConfigStep(g.User5.Address, payload, state, delay+1), nil)
 	config, err := definition.GetPeripheryConfig(settlementStorage(t, z))
 	common.FailIfErr(t, err)
-	if config.ZnnPerByteOfPayload.Cmp(payload) != 0 || config.ZnnPerByteOfState.Cmp(state) != 0 {
+	if config.ZnnPerByteOfPayload.Cmp(payload) != 0 || config.ZnnPerByteOfState.Cmp(state) != 0 || config.FallbackDelay != delay+1 {
 		t.Fatalf("expected the new config, got %+v", config)
 	}
 }

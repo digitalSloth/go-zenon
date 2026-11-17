@@ -447,6 +447,7 @@ var (
 	batchEntryPrefix                  = []byte{0x02} // batch entry, key: domainId ‖ batchId (u64 BE)
 	inputSequenceCursorPrefix         = []byte{0x03} // per-domain input cursor, key: domainId
 	receivedInputCounterKey           = []byte{0x04} // global received-input counter, singleton
+	rotationChangedHeightKey          = []byte{0x05} // height of the last change to the proposer rotation, singleton
 	cumulativeDepositTotalPrefix      = []byte{0x06} // key: domainId ‖ assetId (32B)
 	conservationCountersPrefix        = []byte{0x07} // key: domainId ‖ assetId (32B)
 	releaseQueueEntryPrefix           = []byte{0x08} // key: domainId ‖ registrationIndex (u64 BE)
@@ -2117,6 +2118,26 @@ func SetLastDomainId(context db.DB, domainId uint32) error {
 		return err
 	}
 	return context.Put(domainCounterKey, data)
+}
+
+// GetRotationChangedHeight returns the height of the last write that
+// changed the set of members eligible as primary, or 0 when none was
+// written.
+func GetRotationChangedHeight(context db.DB) (uint64, error) {
+	data, err := context.Get(rotationChangedHeightKey)
+	if err != nil {
+		return 0, err
+	}
+	if len(data) != 8 {
+		return 0, nil
+	}
+	return binary.BigEndian.Uint64(data), nil
+}
+
+// SetRotationChangedHeight stores the height of a write that changed the
+// set of members eligible as primary.
+func SetRotationChangedHeight(context db.DB, height uint64) error {
+	return context.Put(rotationChangedHeightKey, uint64ToBytesBE(height))
 }
 
 // ============================================================================

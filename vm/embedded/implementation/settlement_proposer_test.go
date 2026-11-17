@@ -11,10 +11,10 @@ import (
 	"github.com/zenon-network/go-zenon/vm/embedded/definition"
 )
 
-const (
-	rrDelay  = uint64(20)
-	rrAdmit0 = uint64(100)
-)
+const rrDelay = uint64(20)
+
+// rrAdmit0 lies in epoch 3, so the epoch a mark records is never 0.
+var rrAdmit0 = 3*constants.FeeEpochMomentums + 100
 
 func namedPillars(names ...string) []*definition.PillarInfo {
 	out := make([]*definition.PillarInfo, 0, len(names))
@@ -329,7 +329,7 @@ func TestAcceptBatch_RoundRobin_PrimaryAfterDelayMarksNobody(t *testing.T) {
 }
 
 func TestAcceptBatch_RoundRobin_FallbackInsideGraceMarksNobody(t *testing.T) {
-	setGrace(t, 1000)
+	setGrace(t, rrAdmit0+1000)
 	storage := proposerStorage(t, definition.ProposerPolicyRoundRobin, true)
 	admitAt(t, storage, rrAdmit0, 1)
 
@@ -494,5 +494,79 @@ func TestBacklogSinceHeight_Clock(t *testing.T) {
 	admitAt(t, storage, 120, 1)
 	if got := backlogOf(t, storage); got != 120 {
 		t.Fatalf("admission to an empty backlog: got %d want 120", got)
+	}
+}
+
+// fallbackAt admits one input at backlogAt, then submits the fallback
+// batch of a non-primary at height. It returns the storage and the
+// primary at height.
+func fallbackAt(t *testing.T, backlogAt, height uint64, prepare func(db.DB)) (db.DB, *definition.ExecutorSetMember) {
+	t.Helper()
+	setGrace(t, 10)
+	storage := proposerStorage(t, definition.ProposerPolicyRoundRobin, true)
+	admitAt(t, storage, backlogAt, 1)
+	if prepare != nil {
+		prepare(storage)
+	}
+	primary := primaryAt(t, storage, height)
+	common.FailIfErr(t, submitAs(t, storage, height, otherAt(t, storage, height), batchSpec{domain: batchDomain, first: 0, last: 0}))
+	return storage, primary
+}
+
+func TestAcceptBatch_RoundRobin_FallbackAtEpochBoundaryMarksNobody(t *testing.T) {
+	boundary := 4 * constants.FeeEpochMomentums
+	storage, _ := fallbackAt(t, boundary-rrDelay, boundary, nil)
+	expectMarks(t, storage, map[string]bool{"pillar-a": false, "pillar-b": false})
+	if got, err := definition.GetRotationChangedHeight(storage); err != nil || got != 0 {
+		t.Fatalf("rotation changed height %d (%v) after an unmarked fallback batch", got, err)
+	}
+}
+
+func TestAcceptBatch_RoundRobin_PrimaryTenureBoundary(t *testing.T) {
+	boundary := 4 * constants.FeeEpochMomentums
+	backlogAt := boundary - rrDelay - 5
+
+	storage, _ := fallbackAt(t, backlogAt, boundary+rrDelay-1, nil)
+	expectMarks(t, storage, map[string]bool{"pillar-a": false, "pillar-b": false})
+
+	storage, primary := fallbackAt(t, backlogAt, boundary+rrDelay, nil)
+	other := "pillar-a"
+	if primary.PillarName == "pillar-a" {
+		other = "pillar-b"
+	}
+	expectMarks(t, storage, map[string]bool{primary.PillarName: true, other: false})
+	if got, err := definition.GetRotationChangedHeight(storage); err != nil || got != boundary+rrDelay {
+		t.Fatalf("rotation changed height %d (%v) want %d", got, err, boundary+rrDelay)
+	}
+}
+
+func TestAcceptBatch_RoundRobin_RotationChangeResetsTenure(t *testing.T) {
+	changedAt := rrAdmit0 + 5
+	prepare := func(storage db.DB) {
+		common.FailIfErr(t, definition.SetRotationChangedHeight(storage, changedAt))
+	}
+
+	storage, _ := fallbackAt(t, rrAdmit0, changedAt+rrDelay-1, prepare)
+	expectMarks(t, storage, map[string]bool{"pillar-a": false, "pillar-b": false})
+
+	storage, primary := fallbackAt(t, rrAdmit0, changedAt+rrDelay, prepare)
+	marks := map[string]bool{"pillar-a": false, "pillar-b": false}
+	marks[primary.PillarName] = true
+	expectMarks(t, storage, marks)
+}
+
+func TestAcceptBatch_RoundRobin_ClearingAMarkChangesRotation(t *testing.T) {
+	setGrace(t, rrAdmit0+1000)
+	storage := proposerStorage(t, definition.ProposerPolicyRoundRobin, true)
+	admitAt(t, storage, rrAdmit0, 1)
+	at := rrAdmit0 + rrDelay
+	marked := memberNamed(t, storage, "pillar-a")
+	marked.TimedOut, marked.TimedOutEpoch = true, feeEpochOf(at)
+	common.FailIfErr(t, marked.Save(storage))
+
+	common.FailIfErr(t, submitAs(t, storage, at, marked, batchSpec{domain: batchDomain, first: 0, last: 0}))
+	expectMarks(t, storage, map[string]bool{"pillar-a": false, "pillar-b": false})
+	if got, err := definition.GetRotationChangedHeight(storage); err != nil || got != at {
+		t.Fatalf("rotation changed height %d (%v) want %d", got, err, at)
 	}
 }
