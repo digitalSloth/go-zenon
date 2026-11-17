@@ -60,11 +60,14 @@ func TestIsInputGasInBounds(t *testing.T) {
 	if !IsInputGasInBounds(0) {
 		t.Fatal("expected a zero budget to be in bounds")
 	}
-	if !IsInputGasInBounds(MaxInputGas) {
-		t.Fatal("expected the ceiling itself to be in bounds")
+	if !IsInputGasInBounds(math.MaxInt64 - 1) {
+		t.Fatal("expected 2^63 - 2 to be in bounds")
 	}
-	if IsInputGasInBounds(MaxInputGas + 1) {
-		t.Fatal("expected a budget above the ceiling to be rejected")
+	if IsInputGasInBounds(math.MaxInt64) {
+		t.Fatal("expected 2^63 - 1 to be rejected")
+	}
+	if IsInputGasInBounds(math.MaxUint64) {
+		t.Fatal("expected the maximum uint64 to be rejected")
 	}
 
 	// The ceiling keeps every admissible budget inside a signed 64-bit metering
@@ -78,6 +81,21 @@ func TestIsInputGasInBounds(t *testing.T) {
 	// must not wrap.
 	if MaxInputGas > math.MaxUint64/uint64(MaxBatchInputs) {
 		t.Fatalf("MaxBatchInputs * MaxInputGas overflows uint64")
+	}
+}
+
+func TestIsRuntimeValueInBounds(t *testing.T) {
+	if IsRuntimeValueInBounds(0) {
+		t.Fatal("expected zero to be rejected")
+	}
+	if !IsRuntimeValueInBounds(1) {
+		t.Fatal("expected the floor to be in bounds")
+	}
+	if !IsRuntimeValueInBounds(MaxRuntimeValueCeiling) {
+		t.Fatal("expected the ceiling to be in bounds")
+	}
+	if IsRuntimeValueInBounds(MaxRuntimeValueCeiling + 1) {
+		t.Fatal("expected a value above the ceiling to be rejected")
 	}
 }
 

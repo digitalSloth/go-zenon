@@ -1463,11 +1463,18 @@ func TestAcceptBatch_InputCountBound(t *testing.T) {
 	}
 }
 
-func TestAcceptBatch_FirstBatchNeedsZeroPreStateRoot(t *testing.T) {
+func TestAcceptBatch_FirstBatchNeedsGenesisStateRoot(t *testing.T) {
 	storage := batchStorage(t)
 	admitN(t, storage, batchDomain, 1, 0)
 	err := submitBatch(t, storage, submitHeight0, batchSpec{domain: batchDomain, first: 0, last: 0, pre: rootOf(0x01)})
-	expectErr(t, "non-zero first preStateRoot", err, constants.ErrForbiddenParam)
+	expectErr(t, "non-zero first preStateRoot with zero genesisStateRoot", err, constants.ErrForbiddenParam)
+
+	storage = batchStorage(t)
+	common.FailIfErr(t, (&definition.DomainRecord{DomainRecordKey: definition.DomainRecordKey{DomainId: batchDomain}, DomainClass: 1, GenesisStateRoot: rootOf(0x05)}).Save(storage))
+	admitN(t, storage, batchDomain, 1, 0)
+	err = submitBatch(t, storage, submitHeight0, batchSpec{domain: batchDomain, first: 0, last: 0})
+	expectErr(t, "zero first preStateRoot with genesisStateRoot", err, constants.ErrForbiddenParam)
+	common.FailIfErr(t, submitBatch(t, storage, submitHeight0, batchSpec{domain: batchDomain, first: 0, last: 0, pre: rootOf(0x05)}))
 }
 
 func TestAcceptBatch_NoApprovedDAModes(t *testing.T) {

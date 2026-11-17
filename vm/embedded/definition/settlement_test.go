@@ -1,6 +1,7 @@
 package definition
 
 import (
+	"bytes"
 	"encoding/hex"
 	"math/big"
 	"strings"
@@ -40,19 +41,21 @@ func TestDomainRecord_RoundTrip_FullFields(t *testing.T) {
 	memDb := db.DisableNotFound(db.NewMemDB())
 
 	record := &DomainRecord{
-		DomainRecordKey: DomainRecordKey{DomainId: 7},
-		DomainClass:     DomainClassExecution,
-		RuntimeKind:     RuntimeKindWASM,
-		StfSpecHash:     hashFromByte(1),
-		InputSource:     InputSourceL1Native,
-		ExecProfile:     ExecProfileAttestation,
-		ForeignProfile:  ForeignProfileNone,
-		ProfileConfig:   []byte("attester-policy-config"),
-		ChainBinding:    []byte("chain-binding-blob"),
-		MinExecutors:    2,
-		ProposerPolicy:  ProposerPolicySingle,
-		FinalityModel:   FinalityModelDelay,
-		Status:          DomainStatusActive,
+		DomainRecordKey:  DomainRecordKey{DomainId: 7},
+		DomainClass:      DomainClassExecution,
+		RuntimeKind:      RuntimeKindWASM,
+		StfSpecHash:      hashFromByte(1),
+		GenesisStateRoot: hashFromByte(2),
+		RuntimeConfig:    []byte("runtime-config-blob"),
+		InputSource:      InputSourceL1Native,
+		ExecProfile:      ExecProfileAttestation,
+		ForeignProfile:   ForeignProfileNone,
+		ProfileConfig:    []byte("attester-policy-config"),
+		ChainBinding:     []byte("chain-binding-blob"),
+		MinExecutors:     2,
+		ProposerPolicy:   ProposerPolicySingle,
+		FinalityModel:    FinalityModelDelay,
+		Status:           DomainStatusActive,
 	}
 	if err := record.Save(memDb); err != nil {
 		t.Fatal(err)
@@ -66,7 +69,8 @@ func TestDomainRecord_RoundTrip_FullFields(t *testing.T) {
 		t.Fatalf("domainId mismatch: %v", got.DomainId)
 	}
 	if got.DomainClass != record.DomainClass || got.RuntimeKind != record.RuntimeKind ||
-		got.StfSpecHash != record.StfSpecHash || got.InputSource != record.InputSource ||
+		got.StfSpecHash != record.StfSpecHash || got.GenesisStateRoot != record.GenesisStateRoot ||
+		!bytes.Equal(got.RuntimeConfig, record.RuntimeConfig) || got.InputSource != record.InputSource ||
 		got.ExecProfile != record.ExecProfile || got.ForeignProfile != record.ForeignProfile ||
 		got.MinExecutors != record.MinExecutors || got.ProposerPolicy != record.ProposerPolicy ||
 		got.FinalityModel != record.FinalityModel || got.Status != record.Status {
@@ -88,6 +92,7 @@ func TestDomainRecord_RoundTrip_Defaults(t *testing.T) {
 		DomainClass:     DomainClassExecution,
 		RuntimeKind:     RuntimeKindWASM,
 		StfSpecHash:     types.ZeroHash,
+		RuntimeConfig:   []byte{},
 		InputSource:     InputSourceL1Native,
 		ExecProfile:     ExecProfileAttestation,
 		ForeignProfile:  ForeignProfileNone,
@@ -1320,7 +1325,7 @@ func TestExportedVariableNames_DecodeEntries(t *testing.T) {
 
 	t.Run("DomainRecord", func(t *testing.T) {
 		store := newDb()
-		in := &DomainRecord{DomainRecordKey: DomainRecordKey{DomainId: 7}, StfSpecHash: h, MinExecutors: 1, Status: DomainStatusPaused, ProfileConfig: []byte{}, ChainBinding: []byte{}}
+		in := &DomainRecord{DomainRecordKey: DomainRecordKey{DomainId: 7}, StfSpecHash: h, GenesisStateRoot: hashFromByte(2), RuntimeConfig: []byte{1, 2, 3}, MinExecutors: 1, Status: DomainStatusPaused, ProfileConfig: []byte{}, ChainBinding: []byte{}}
 		if err := in.Save(store); err != nil {
 			t.Fatal(err)
 		}
@@ -1328,7 +1333,7 @@ func TestExportedVariableNames_DecodeEntries(t *testing.T) {
 		if err := ABISettlement.UnpackVariable(out, DomainRecordVariableName, raw(t, store, in.Key())); err != nil {
 			t.Fatal(err)
 		}
-		if out.StfSpecHash != h || out.MinExecutors != 1 || out.Status != DomainStatusPaused {
+		if out.StfSpecHash != h || out.GenesisStateRoot != hashFromByte(2) || !bytes.Equal(out.RuntimeConfig, []byte{1, 2, 3}) || out.MinExecutors != 1 || out.Status != DomainStatusPaused {
 			t.Fatalf("got %+v", out)
 		}
 	})
@@ -1451,4 +1456,163 @@ func TestExportedVariableNames_DecodeEntries(t *testing.T) {
 			t.Fatalf("got global %+v domain %+v", global, domain)
 		}
 	})
+}
+
+func testRuntimeConfig() *RuntimeConfig {
+	return &RuntimeConfig{
+		MaxCallPayload:        8192,
+		MaxInputGas:           100_000_000,
+		MaxReturnData:         4096,
+		MaxExecutionResult:    32768,
+		MaxStateValueSize:     16384,
+		MaxEventsPerExecution: 64,
+		MaxEventDataSize:      1024,
+		MaxTopicsPerEvent:     4,
+		MaxOutboxPerExecution: 32,
+		MaxChunkedPayload:     262144,
+		StorageFees:           StorageFeesRuntime,
+	}
+}
+
+func TestRuntimeConfig_RoundTrip(t *testing.T) {
+	in := testRuntimeConfig()
+	encoded := in.Encode()
+	if len(encoded) != 40 {
+		t.Fatalf("expected 40 bytes, got %d", len(encoded))
+	}
+	out, err := DecodeRuntimeConfig(encoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *out != *in {
+		t.Fatalf("got %+v want %+v", out, in)
+	}
+}
+
+func TestDecodeRuntimeConfig_Rejects(t *testing.T) {
+	good := testRuntimeConfig().Encode()
+	withVersion := func(v byte) []byte {
+		b := append([]byte{}, good...)
+		b[1] = v
+		return b
+	}
+	for name, b := range map[string][]byte{
+		"empty":     {},
+		"39 bytes":  good[:39],
+		"41 bytes":  append(append([]byte{}, good...), 0),
+		"version 0": withVersion(0),
+		"version 2": withVersion(2),
+	} {
+		if _, err := DecodeRuntimeConfig(b); err != constants.ErrForbiddenParam {
+			t.Fatalf("%s: expected ErrForbiddenParam, got %v", name, err)
+		}
+	}
+}
+
+func TestComputeStfSpecHash_FoldsFields(t *testing.T) {
+	base := func() *DomainRecord {
+		return &DomainRecord{
+			DomainClass: 1, RuntimeKind: 1, GenesisStateRoot: hashFromByte(3),
+			RuntimeConfig: testRuntimeConfig().Encode(), InputSource: 1, ExecProfile: 1, ForeignProfile: 1,
+			ProfileConfig: []byte{1, 2}, ChainBinding: []byte{3, 4},
+			MinExecutors: 1, ProposerPolicy: 1, FinalityModel: 1, Status: 1,
+		}
+	}
+	want := base().ComputeStfSpecHash()
+	if got := want.String(); got != "0615f16651bbdd742d54342e3658552aba9518e34354be732046446f91c546c1" {
+		t.Fatalf("unexpected derived hash %s", got)
+	}
+
+	folded := map[string]func(*DomainRecord){
+		"DomainClass":      func(d *DomainRecord) { d.DomainClass++ },
+		"RuntimeKind":      func(d *DomainRecord) { d.RuntimeKind++ },
+		"GenesisStateRoot": func(d *DomainRecord) { d.GenesisStateRoot = hashFromByte(4) },
+		"RuntimeConfig":    func(d *DomainRecord) { d.RuntimeConfig = d.RuntimeConfig[:39] },
+		"InputSource":      func(d *DomainRecord) { d.InputSource++ },
+		"ExecProfile":      func(d *DomainRecord) { d.ExecProfile++ },
+		"ForeignProfile":   func(d *DomainRecord) { d.ForeignProfile++ },
+		"ProfileConfig":    func(d *DomainRecord) { d.ProfileConfig = []byte{1, 9} },
+		"ChainBinding":     func(d *DomainRecord) { d.ChainBinding = []byte{3, 9} },
+	}
+	for name, mutate := range folded {
+		d := base()
+		mutate(d)
+		if d.ComputeStfSpecHash() == want {
+			t.Fatalf("%s must change the hash", name)
+		}
+	}
+
+	unfolded := map[string]func(*DomainRecord){
+		"MinExecutors":   func(d *DomainRecord) { d.MinExecutors++ },
+		"ProposerPolicy": func(d *DomainRecord) { d.ProposerPolicy++ },
+		"FinalityModel":  func(d *DomainRecord) { d.FinalityModel++ },
+		"Status":         func(d *DomainRecord) { d.Status++ },
+	}
+	for name, mutate := range unfolded {
+		d := base()
+		mutate(d)
+		if d.ComputeStfSpecHash() != want {
+			t.Fatalf("%s must not change the hash", name)
+		}
+	}
+
+	// moving one byte between ProfileConfig and ChainBinding changes the
+	// hash because each is length-prefixed
+	d := base()
+	d.ProfileConfig, d.ChainBinding = []byte{1}, []byte{2, 3, 4}
+	if d.ComputeStfSpecHash() == want {
+		t.Fatal("moving a byte between ProfileConfig and ChainBinding must change the hash")
+	}
+}
+
+func TestRuntimeConfig_EncodeWireLayout(t *testing.T) {
+	c := &RuntimeConfig{
+		MaxCallPayload:        0x01020304,
+		MaxInputGas:           0x0506070809101112,
+		MaxReturnData:         0x13141516,
+		MaxExecutionResult:    0x17181920,
+		MaxStateValueSize:     0x21222324,
+		MaxEventsPerExecution: 0x2526,
+		MaxEventDataSize:      0x27282930,
+		MaxTopicsPerEvent:     0x31,
+		MaxOutboxPerExecution: 0x3233,
+		MaxChunkedPayload:     0x34353637,
+		StorageFees:           StorageFeesRuntime,
+	}
+	want := []byte{
+		0x00, 0x01,
+		0x01, 0x02, 0x03, 0x04,
+		0x05, 0x06, 0x07, 0x08, 0x09, 0x10, 0x11, 0x12,
+		0x13, 0x14, 0x15, 0x16,
+		0x17, 0x18, 0x19, 0x20,
+		0x21, 0x22, 0x23, 0x24,
+		0x25, 0x26,
+		0x27, 0x28, 0x29, 0x30,
+		0x31,
+		0x32, 0x33,
+		0x34, 0x35, 0x36, 0x37,
+		0x01,
+	}
+	if got := c.Encode(); !bytes.Equal(got, want) {
+		t.Fatalf("got %x want %x", got, want)
+	}
+	out, err := DecodeRuntimeConfig(want)
+	if err != nil || *out != *c {
+		t.Fatalf("decode got %+v err %v want %+v", out, err, c)
+	}
+}
+
+func TestComputeStfSpecHash_FoldsEveryRuntimeConfigByte(t *testing.T) {
+	record := func(cfg []byte) *DomainRecord {
+		return &DomainRecord{RuntimeConfig: cfg, GenesisStateRoot: hashFromByte(3)}
+	}
+	good := testRuntimeConfig().Encode()
+	want := record(good).ComputeStfSpecHash()
+	for i := range good {
+		b := append([]byte{}, good...)
+		b[i] ^= 0x01
+		if record(b).ComputeStfSpecHash() == want {
+			t.Fatalf("runtimeConfig byte %d must change the hash", i)
+		}
+	}
 }

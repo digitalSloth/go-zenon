@@ -21,7 +21,7 @@ func TestDumpSettlementSdkRpcFixture(t *testing.T) {
 	addr := types.ParseAddressPanic("z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp")
 
 	domain := &SettlementDomainInfo{
-		DomainId: 3, DomainClass: 0, RuntimeKind: 0, StfSpecHash: h(1), InputSource: 0,
+		DomainId: 3, DomainClass: 0, RuntimeKind: 0, StfSpecHash: h(1), GenesisStateRoot: h(12), RuntimeConfig: []byte{0, 1, 2, 3}, InputSource: 0,
 		ExecProfile: 2, ForeignProfile: 0, ProfileConfig: []byte{1, 2, 3}, ChainBinding: []byte{},
 		MinExecutors: 2, ProposerPolicy: 0, FinalityModel: 2, Status: 0,
 		WithdrawalDelay: 100800, RuntimeUpgradeDelay: 201600, ApprovedDAModes: []int{0},
@@ -31,7 +31,7 @@ func TestDumpSettlementSdkRpcFixture(t *testing.T) {
 		EscapeHatch:        &SettlementEscapeHatch{TriggeredAtHeight: 555},
 	}
 	domainBare := &SettlementDomainInfo{
-		DomainId: 4, StfSpecHash: h(2), ProfileConfig: []byte{}, ChainBinding: []byte{},
+		DomainId: 4, StfSpecHash: h(2), GenesisStateRoot: h(13), RuntimeConfig: []byte{}, ProfileConfig: []byte{}, ChainBinding: []byte{},
 		ApprovedDAModes: []int{0},
 	}
 	batch := &SettlementBatch{
