@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/zenon-network/go-zenon/chain/nom"
+	"github.com/zenon-network/go-zenon/chain/store"
 	"github.com/zenon-network/go-zenon/common"
 	"github.com/zenon-network/go-zenon/common/crypto"
 	"github.com/zenon-network/go-zenon/common/db"
@@ -3007,5 +3008,259 @@ func TestOutboxProofRoot_FrozenConformanceVector(t *testing.T) {
 				t.Fatalf("%s leaf %d: tampered proof still reaches the root", list.name, i)
 			}
 		}
+	}
+}
+
+// depositContext serves a custody deposit from a storage; the deposit
+// reads nothing else from the context when the asset has a config.
+type depositContext struct {
+	vm_context.AccountVmContext
+	storage db.DB
+}
+
+func (c *depositContext) Storage() db.DB { return c.storage }
+
+func TestCustodyDeposit_RejectsTotalDepositedPastU256(t *testing.T) {
+	storage := feeTestStorage()
+	asset := definition.AssetIdFromZTS(types.ZnnTokenStandard)
+	common.FailIfErr(t, (&definition.AssetConfig{DomainId: 1, AssetId: asset, MaxBatchWithdrawal: common.BigP256m1}).Save(storage))
+	start := new(big.Int).Sub(common.BigP256m1, big.NewInt(5))
+	common.FailIfErr(t, (&definition.ConservationCounters{
+		DomainId:                 1,
+		AssetId:                  asset,
+		TotalDeposited:           start,
+		PendingWithdrawalReserve: big.NewInt(0),
+		TotalReleased:            big.NewInt(0),
+	}).Save(storage))
+	context := &depositContext{storage: storage}
+	send := func(amount int64) *nom.AccountBlock {
+		return &nom.AccountBlock{TokenStandard: types.ZnnTokenStandard, Amount: big.NewInt(amount)}
+	}
+
+	if _, err := custodyDeposit(context, 1, send(6)); err != constants.ErrInvalidTokenOrAmount {
+		t.Fatalf("expected ErrInvalidTokenOrAmount, got %v", err)
+	}
+	counters, err := definition.GetConservationCounters(storage, 1, asset)
+	common.FailIfErr(t, err)
+	if counters.TotalDeposited.Cmp(start) != 0 {
+		t.Fatalf("expected counters unchanged, got %v", counters.TotalDeposited)
+	}
+
+	if _, err := custodyDeposit(context, 1, send(5)); err != nil {
+		t.Fatalf("expected the deposit to succeed, got %v", err)
+	}
+	counters, err = definition.GetConservationCounters(storage, 1, asset)
+	common.FailIfErr(t, err)
+	if counters.TotalDeposited.Cmp(common.BigP256m1) != 0 {
+		t.Fatalf("expected TotalDeposited at the bound, got %v", counters.TotalDeposited)
+	}
+}
+
+// tokenStore serves token owners to the classification read.
+type tokenStore struct {
+	store.Momentum
+	owners map[types.ZenonTokenStandard]types.Address
+	err    error
+	reads  int
+}
+
+func (s *tokenStore) GetTokenInfoByTs(ts types.ZenonTokenStandard) (*definition.TokenInfo, error) {
+	s.reads++
+	if s.err != nil {
+		return nil, s.err
+	}
+	owner, ok := s.owners[ts]
+	if !ok {
+		return nil, constants.ErrDataNonExistent
+	}
+	return &definition.TokenInfo{Owner: owner}, nil
+}
+
+type classifyContext struct {
+	vm_context.AccountVmContext
+	storage  db.DB
+	momentum store.Momentum
+}
+
+func (c *classifyContext) Storage() db.DB                { return c.storage }
+func (c *classifyContext) MomentumStore() store.Momentum { return c.momentum }
+
+var (
+	userOwnedToken     = types.ZenonTokenStandard{1, 2, 3}
+	embeddedOwnedToken = types.ZenonTokenStandard{4, 5, 6}
+)
+
+func newClassifyContext(tokens *tokenStore) *classifyContext {
+	return &classifyContext{storage: feeTestStorage(), momentum: tokens}
+}
+
+func classifyTokens() *tokenStore {
+	return &tokenStore{owners: map[types.ZenonTokenStandard]types.Address{
+		userOwnedToken:         feeTestAddress(0x11),
+		embeddedOwnedToken:     types.BridgeContract,
+		types.ZnnTokenStandard: feeTestAddress(0x22),
+		types.QsrTokenStandard: feeTestAddress(0x33),
+	}}
+}
+
+func TestIsEmbeddedOwned_ZnnAndQsrWithoutOwnerRead(t *testing.T) {
+	tokens := classifyTokens()
+	context := newClassifyContext(tokens)
+	for _, zts := range []types.ZenonTokenStandard{types.ZnnTokenStandard, types.QsrTokenStandard} {
+		embedded, err := isEmbeddedOwned(context, zts)
+		common.FailIfErr(t, err)
+		if !embedded {
+			t.Fatalf("expected %v to be embedded-owned despite a user owner", zts)
+		}
+	}
+	if tokens.reads != 0 {
+		t.Fatalf("expected no token reads, got %d", tokens.reads)
+	}
+}
+
+func TestIsEmbeddedOwned_ClassifiesByOwner(t *testing.T) {
+	context := newClassifyContext(classifyTokens())
+	cases := []struct {
+		name string
+		zts  types.ZenonTokenStandard
+		want bool
+	}{
+		{"user owner", userOwnedToken, false},
+		{"embedded owner", embeddedOwnedToken, true},
+		{"no token record", types.ZenonTokenStandard{9, 9, 9}, false},
+	}
+	for _, c := range cases {
+		got, err := isEmbeddedOwned(context, c.zts)
+		common.FailIfErr(t, err)
+		if got != c.want {
+			t.Fatalf("%s: expected %v, got %v", c.name, c.want, got)
+		}
+	}
+}
+
+func TestIsEmbeddedOwned_PropagatesReadError(t *testing.T) {
+	boom := fmt.Errorf("token read failed")
+	context := newClassifyContext(&tokenStore{err: boom})
+	if _, err := isEmbeddedOwned(context, userOwnedToken); err != boom {
+		t.Fatalf("expected the read error, got %v", err)
+	}
+}
+
+func TestCustodyDeposit_UserTokenFirstDepositWritesUncappedConfig(t *testing.T) {
+	context := newClassifyContext(classifyTokens())
+	asset := definition.AssetIdFromZTS(userOwnedToken)
+	send := &nom.AccountBlock{TokenStandard: userOwnedToken, Amount: big.NewInt(10)}
+
+	if _, err := custodyDeposit(context, 1, send); err != nil {
+		t.Fatalf("expected the deposit to succeed, got %v", err)
+	}
+	config, err := definition.GetAssetConfig(context.storage, 1, asset)
+	common.FailIfErr(t, err)
+	if config.MaxBatchWithdrawal.Cmp(common.BigP256m1) != 0 {
+		t.Fatalf("expected uncapped record, got %v", config.MaxBatchWithdrawal)
+	}
+	counters, err := definition.GetConservationCounters(context.storage, 1, asset)
+	common.FailIfErr(t, err)
+	if counters.TotalDeposited.Cmp(big.NewInt(10)) != 0 {
+		t.Fatalf("expected TotalDeposited 10, got %v", counters.TotalDeposited)
+	}
+	if _, err := definition.GetAssetConfig(context.storage, 2, asset); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no record in domain 2, got %v", err)
+	}
+}
+
+func TestCustodyDeposit_ExistingConfigIsNotReclassified(t *testing.T) {
+	tokens := classifyTokens()
+	context := newClassifyContext(tokens)
+	asset := definition.AssetIdFromZTS(embeddedOwnedToken)
+	common.FailIfErr(t, (&definition.AssetConfig{DomainId: 1, AssetId: asset, MaxBatchWithdrawal: big.NewInt(1000)}).Save(context.storage))
+
+	if _, err := custodyDeposit(context, 1, &nom.AccountBlock{TokenStandard: embeddedOwnedToken, Amount: big.NewInt(3)}); err != nil {
+		t.Fatalf("expected the deposit to succeed, got %v", err)
+	}
+	config, err := definition.GetAssetConfig(context.storage, 1, asset)
+	common.FailIfErr(t, err)
+	if config.MaxBatchWithdrawal.Cmp(big.NewInt(1000)) != 0 {
+		t.Fatalf("expected the admin cap to stand, got %v", config.MaxBatchWithdrawal)
+	}
+	if tokens.reads != 0 {
+		t.Fatalf("expected no owner read for a configured asset, got %d", tokens.reads)
+	}
+}
+
+func TestCustodyDeposit_ClassifiesPerDomain(t *testing.T) {
+	context := newClassifyContext(classifyTokens())
+	asset := definition.AssetIdFromZTS(embeddedOwnedToken)
+	common.FailIfErr(t, (&definition.AssetConfig{DomainId: 1, AssetId: asset, MaxBatchWithdrawal: common.BigP256m1}).Save(context.storage))
+
+	if _, err := custodyDeposit(context, 1, &nom.AccountBlock{TokenStandard: embeddedOwnedToken, Amount: big.NewInt(1)}); err != nil {
+		t.Fatalf("expected domain 1 to accept the deposit, got %v", err)
+	}
+	if _, err := custodyDeposit(context, 2, &nom.AccountBlock{TokenStandard: embeddedOwnedToken, Amount: big.NewInt(1)}); err != constants.ErrInvalidToken {
+		t.Fatalf("expected ErrInvalidToken in domain 2, got %v", err)
+	}
+	if _, err := definition.GetAssetConfig(context.storage, 2, asset); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no record in domain 2, got %v", err)
+	}
+}
+
+func TestCustodyDeposit_UnconfiguredEmbeddedOwnedAssetWritesNothing(t *testing.T) {
+	context := newClassifyContext(classifyTokens())
+	for _, zts := range []types.ZenonTokenStandard{types.ZnnTokenStandard, types.QsrTokenStandard, embeddedOwnedToken} {
+		if _, err := custodyDeposit(context, 1, &nom.AccountBlock{TokenStandard: zts, Amount: big.NewInt(1)}); err != constants.ErrInvalidToken {
+			t.Fatalf("%v: expected ErrInvalidToken, got %v", zts, err)
+		}
+		if _, err := definition.GetAssetConfig(context.storage, 1, definition.AssetIdFromZTS(zts)); err != constants.ErrDataNonExistent {
+			t.Fatalf("%v: expected no record, got %v", zts, err)
+		}
+	}
+}
+
+func TestCustodyDeposit_TokenWithoutRecordIsUserIssued(t *testing.T) {
+	context := newClassifyContext(classifyTokens())
+	zts := types.ZenonTokenStandard{9, 9, 9}
+	if _, err := custodyDeposit(context, 1, &nom.AccountBlock{TokenStandard: zts, Amount: big.NewInt(1)}); err != nil {
+		t.Fatalf("expected the deposit to be accepted as user-issued, got %v", err)
+	}
+	config, err := definition.GetAssetConfig(context.storage, 1, definition.AssetIdFromZTS(zts))
+	common.FailIfErr(t, err)
+	if config.MaxBatchWithdrawal.Cmp(common.BigP256m1) != 0 {
+		t.Fatalf("expected uncapped record, got %v", config.MaxBatchWithdrawal)
+	}
+}
+
+func TestCustodyDeposit_OwnerReadErrorFailsClosed(t *testing.T) {
+	boom := fmt.Errorf("token read failed")
+	context := newClassifyContext(&tokenStore{err: boom})
+	if _, err := custodyDeposit(context, 1, &nom.AccountBlock{TokenStandard: userOwnedToken, Amount: big.NewInt(1)}); err != boom {
+		t.Fatalf("expected the read error, got %v", err)
+	}
+	if _, err := definition.GetAssetConfig(context.storage, 1, definition.AssetIdFromZTS(userOwnedToken)); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no record, got %v", err)
+	}
+}
+
+func TestCustodyDeposit_FirstDepositAtBoundIsAcceptedAndPastItRejected(t *testing.T) {
+	asset := definition.AssetIdFromZTS(userOwnedToken)
+
+	context := newClassifyContext(classifyTokens())
+	if _, err := custodyDeposit(context, 1, &nom.AccountBlock{TokenStandard: userOwnedToken, Amount: new(big.Int).Set(common.BigP256m1)}); err != nil {
+		t.Fatalf("expected a deposit of 2^256-1 to succeed, got %v", err)
+	}
+	counters, err := definition.GetConservationCounters(context.storage, 1, asset)
+	common.FailIfErr(t, err)
+	if counters.TotalDeposited.Cmp(common.BigP256m1) != 0 {
+		t.Fatalf("expected TotalDeposited at the bound, got %v", counters.TotalDeposited)
+	}
+
+	context = newClassifyContext(classifyTokens())
+	over := new(big.Int).Add(common.BigP256m1, big.NewInt(1))
+	if _, err := custodyDeposit(context, 1, &nom.AccountBlock{TokenStandard: userOwnedToken, Amount: over}); err != constants.ErrInvalidTokenOrAmount {
+		t.Fatalf("expected ErrInvalidTokenOrAmount, got %v", err)
+	}
+	counters, err = definition.GetConservationCounters(context.storage, 1, asset)
+	common.FailIfErr(t, err)
+	if counters.TotalDeposited.Sign() != 0 {
+		t.Fatalf("expected counters unchanged, got %v", counters.TotalDeposited)
 	}
 }

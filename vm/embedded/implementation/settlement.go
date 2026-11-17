@@ -518,6 +518,17 @@ func (p *SettlementSetAssetConfigMethod) ReceiveBlock(context vm_context.Account
 	if _, err := getRegisteredDomain(context, param.DomainId); err != nil {
 		return nil, err
 	}
+	zts, err := definition.ZTSFromAssetId(param.AssetId)
+	if err != nil {
+		return nil, err
+	}
+	embedded, err := isEmbeddedOwned(context, zts)
+	if err != nil {
+		return nil, err
+	}
+	if !embedded {
+		return nil, constants.ErrForbiddenParam
+	}
 	stored, err := definition.GetAssetConfig(context.Storage(), param.DomainId, param.AssetId)
 	if err == nil {
 		if param.MaxBatchWithdrawal.Cmp(stored.MaxBatchWithdrawal) < 0 {
@@ -1336,13 +1347,43 @@ type SettlementDepositParam struct {
 	PlasmaLimit    uint64
 }
 
-// custodyDeposit checks the asset is configured for the domain and
-// records the attached value in the custody counters. It returns the
-// asset id.
-func custodyDeposit(storage db.DB, domainId uint32, sendBlock *nom.AccountBlock) (types.Hash, error) {
+// isEmbeddedOwned reports whether zts is embedded-owned: ZNN and QSR
+// always are; any other ZTS is when its owner in the token contract,
+// read at the receive's momentum, is an embedded contract address. A
+// ZTS with no token record is not embedded-owned.
+func isEmbeddedOwned(context vm_context.AccountVmContext, zts types.ZenonTokenStandard) (bool, error) {
+	if zts == types.ZnnTokenStandard || zts == types.QsrTokenStandard {
+		return true, nil
+	}
+	info, err := context.MomentumStore().GetTokenInfoByTs(zts)
+	if err == constants.ErrDataNonExistent {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	return types.IsEmbeddedAddress(info.Owner), nil
+}
+
+// custodyDeposit records the attached value in the custody counters and
+// returns the asset id. The first deposit of a user-issued asset into a
+// domain writes its uncapped asset config. An embedded-owned asset
+// without a config is rejected, as is a deposit that would take
+// TotalDeposited past 2^256-1.
+func custodyDeposit(context vm_context.AccountVmContext, domainId uint32, sendBlock *nom.AccountBlock) (types.Hash, error) {
+	storage := context.Storage()
 	assetId := definition.AssetIdFromZTS(sendBlock.TokenStandard)
 	if _, err := definition.GetAssetConfig(storage, domainId, assetId); err == constants.ErrDataNonExistent {
-		return types.Hash{}, constants.ErrInvalidToken
+		embedded, err := isEmbeddedOwned(context, sendBlock.TokenStandard)
+		if err != nil {
+			return types.Hash{}, err
+		}
+		if embedded {
+			return types.Hash{}, constants.ErrInvalidToken
+		}
+		config := &definition.AssetConfig{DomainId: domainId, AssetId: assetId, MaxBatchWithdrawal: common.BigP256m1}
+		if err := config.Save(storage); err != nil {
+			return types.Hash{}, err
+		}
 	} else if err != nil {
 		return types.Hash{}, err
 	}
@@ -1352,6 +1393,9 @@ func custodyDeposit(storage db.DB, domainId uint32, sendBlock *nom.AccountBlock)
 		return types.Hash{}, err
 	}
 	counters.TotalDeposited = new(big.Int).Add(counters.TotalDeposited, sendBlock.Amount)
+	if counters.TotalDeposited.Cmp(common.BigP256m1) > 0 {
+		return types.Hash{}, constants.ErrInvalidTokenOrAmount
+	}
 	if err := saveCustodyCounters(storage, counters); err != nil {
 		return types.Hash{}, err
 	}
@@ -1409,7 +1453,7 @@ func (p *SettlementDepositMethod) ReceiveBlock(context vm_context.AccountVmConte
 	}
 
 	storage := context.Storage()
-	assetId, err := custodyDeposit(storage, param.DomainId, sendBlock)
+	assetId, err := custodyDeposit(context, param.DomainId, sendBlock)
 	if err != nil {
 		return nil, err
 	}
@@ -2477,7 +2521,7 @@ func (p *SettlementCallL2Method) ReceiveBlock(context vm_context.AccountVmContex
 
 	storage := context.Storage()
 	if sendBlock.Amount.Sign() > 0 {
-		assetId, err := custodyDeposit(storage, param.DomainId, sendBlock)
+		assetId, err := custodyDeposit(context, param.DomainId, sendBlock)
 		if err != nil {
 			return nil, err
 		}
