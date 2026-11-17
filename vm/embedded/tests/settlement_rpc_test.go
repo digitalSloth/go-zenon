@@ -123,14 +123,15 @@ func TestSettlementRpc_Domains(t *testing.T) {
 			"runtimeUpgradeDelay": %d,
 			"approvedDAModes": %s,
 			"pauseState": {"submitPaused": %t, "relayPaused": false},
-			"inputCursor": {"consumedInputCount": 0, "nextBatchId": 0, "recordsSweptThrough": 0, "sweptInputCount": 0},
+			"inputCursor": {"consumedInputCount": 0, "nextBatchId": 0},
 			"receivedInputCount": 0,
+			"inputChainHead": %q,
 			"escapeHatch": %s
 		}`, id, definition.DomainClassExecution, definition.RuntimeKindWASM,
 			domainRecordOf(t, z, id).StfSpecHash.String(), types.ZeroHash.String(), base64.StdEncoding.EncodeToString(encodedRuntimeConfig(nil)),
 			definition.InputSourceL1Native, definition.ExecProfileAttestation, definition.ForeignProfileNone,
 			definition.ProposerPolicySingle, definition.FinalityModelDelay, definition.DomainStatusActive,
-			constants.WithdrawalDelayMin, constants.WithdrawalDelayMin, modes, submitPaused, escapeHatch)
+			constants.WithdrawalDelayMin, constants.WithdrawalDelayMin, modes, submitPaused, types.ZeroHash.String(), escapeHatch)
 	}
 	domain1 := domain(1, true, `[0]`, fmt.Sprintf(`{"triggeredAtHeight": %d}`, hatch.TriggeredAtHeight))
 	domain2 := domain(2, false, `[]`, `null`)

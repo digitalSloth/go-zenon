@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/zenon-network/go-zenon/common/crypto"
 	"github.com/zenon-network/go-zenon/common/db"
 	"github.com/zenon-network/go-zenon/common/types"
 	"github.com/zenon-network/go-zenon/vm/constants"
@@ -212,7 +213,7 @@ func TestConservationCounters_RoundTrip(t *testing.T) {
 	}
 }
 
-func TestReceivedInputCounter_AssignedIndex_CumulativeDeposit_RoundTrip(t *testing.T) {
+func TestReceivedInputCounter_CumulativeDeposit_RoundTrip(t *testing.T) {
 	memDb := db.DisableNotFound(db.NewMemDB())
 
 	// received input counter: zero-default, then saved
@@ -235,37 +236,18 @@ func TestReceivedInputCounter_AssignedIndex_CumulativeDeposit_RoundTrip(t *testi
 		t.Fatalf("counter mismatch: got %v want 42", gotCounter.Count)
 	}
 
-	// assigned index record: absent -> ErrDataNonExistent, then round-trip
 	domainId := uint32(2)
 	assetId := hashFromByte(0x30)
-	if _, err := GetAssignedIndexRecord(memDb, domainId, 41); err != constants.ErrDataNonExistent {
-		t.Fatalf("expected ErrDataNonExistent, got %v", err)
-	}
-	record := &AssignedIndexRecord{
-		AssignedIndexRecordKey: AssignedIndexRecordKey{DomainId: domainId, GlobalInputIndex: 41},
-		AssetId:                assetId,
-		Amount:                 big.NewInt(555),
-	}
-	if err := record.Save(memDb); err != nil {
-		t.Fatal(err)
-	}
-	gotRecord, err := GetAssignedIndexRecord(memDb, domainId, 41)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if gotRecord.AssetId != assetId || gotRecord.Amount.Cmp(big.NewInt(555)) != 0 {
-		t.Fatalf("assigned index record mismatch: %+v", gotRecord)
-	}
 
 	// cumulative deposit total: zero-default, then round-trip
 	zeroTotal, err := GetCumulativeDepositTotal(memDb, domainId, assetId)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if zeroTotal.CumulativeDeposited.Sign() != 0 {
-		t.Fatalf("expected zero-default total, got %v", zeroTotal.CumulativeDeposited)
+	if zeroTotal.CumulativeDeposited.Sign() != 0 || zeroTotal.CumulativeCredited.Sign() != 0 {
+		t.Fatalf("expected zero-default total, got %v %v", zeroTotal.CumulativeDeposited, zeroTotal.CumulativeCredited)
 	}
-	total := &CumulativeDepositTotal{DomainId: domainId, AssetId: assetId, CumulativeDeposited: big.NewInt(999)}
+	total := &CumulativeDepositTotal{DomainId: domainId, AssetId: assetId, CumulativeDeposited: big.NewInt(999), CumulativeCredited: big.NewInt(400)}
 	if err := total.Save(memDb); err != nil {
 		t.Fatal(err)
 	}
@@ -273,8 +255,8 @@ func TestReceivedInputCounter_AssignedIndex_CumulativeDeposit_RoundTrip(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if gotTotal.CumulativeDeposited.Cmp(big.NewInt(999)) != 0 {
-		t.Fatalf("total mismatch: got %v want 999", gotTotal.CumulativeDeposited)
+	if gotTotal.CumulativeDeposited.Cmp(big.NewInt(999)) != 0 || gotTotal.CumulativeCredited.Cmp(big.NewInt(400)) != 0 {
+		t.Fatalf("total mismatch: got %v %v want 999 400", gotTotal.CumulativeDeposited, gotTotal.CumulativeCredited)
 	}
 }
 
@@ -362,7 +344,6 @@ func TestKeyPrefixes_NoCollisions(t *testing.T) {
 		"batchEntry":                  batchEntryPrefix,
 		"inputSequenceCursor":         inputSequenceCursorPrefix,
 		"receivedInputCounter":        receivedInputCounterKey,
-		"assignedIndexRecord":         assignedIndexRecordPrefix,
 		"cumulativeDepositTotal":      cumulativeDepositTotalPrefix,
 		"conservationCounters":        conservationCountersPrefix,
 		"releaseQueueEntry":           releaseQueueEntryPrefix,
@@ -391,6 +372,7 @@ func TestKeyPrefixes_NoCollisions(t *testing.T) {
 		"domainInputOrdinal":          domainInputOrdinalPrefix,
 		"releaseRateLimit":            releaseRateLimitPrefix,
 		"batchWithdrawalTotal":        batchWithdrawalTotalPrefix,
+		"inputChainHead":              inputChainHeadPrefix,
 	}
 
 	seen := make(map[byte]string, len(prefixes))
@@ -418,7 +400,7 @@ func TestInputSequenceCursor_RoundTrip(t *testing.T) {
 		t.Fatalf("expected zero-default cursor, got %+v", zero)
 	}
 
-	cursor := &InputSequenceCursor{DomainId: domainId, ConsumedInputCount: 77, NextBatchId: 5, RecordsSweptThrough: 3, SweptInputCount: 40}
+	cursor := &InputSequenceCursor{DomainId: domainId, ConsumedInputCount: 77, NextBatchId: 5}
 	if err := cursor.Save(memDb); err != nil {
 		t.Fatal(err)
 	}
@@ -468,7 +450,7 @@ func TestDomainInputOrdinal_RoundTripAndDelete(t *testing.T) {
 		t.Fatalf("expected ErrDataNonExistent, got %v", err)
 	}
 
-	ordinal := &DomainInputOrdinal{DomainId: 3, Ordinal: 2, GlobalInputIndex: 41, SourceAccountBlockHash: hashFromByte(0x5A)}
+	ordinal := &DomainInputOrdinal{DomainId: 3, Ordinal: 2, GlobalInputIndex: 41, SourceAccountBlockHash: hashFromByte(0x5A), InputChainValueAfter: hashFromByte(0x5B)}
 	if err := ordinal.Save(memDb); err != nil {
 		t.Fatal(err)
 	}
@@ -487,24 +469,6 @@ func TestDomainInputOrdinal_RoundTripAndDelete(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := GetDomainInputOrdinal(memDb, 3, 2); err != constants.ErrDataNonExistent {
-		t.Fatalf("expected ErrDataNonExistent after delete, got %v", err)
-	}
-}
-
-func TestAssignedIndexRecord_Delete(t *testing.T) {
-	memDb := db.DisableNotFound(db.NewMemDB())
-	record := &AssignedIndexRecord{
-		AssignedIndexRecordKey: AssignedIndexRecordKey{DomainId: 2, GlobalInputIndex: 8},
-		AssetId:                hashFromByte(0x11),
-		Amount:                 big.NewInt(5),
-	}
-	if err := record.Save(memDb); err != nil {
-		t.Fatal(err)
-	}
-	if err := record.Delete(memDb); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := GetAssignedIndexRecord(memDb, 2, 8); err != constants.ErrDataNonExistent {
 		t.Fatalf("expected ErrDataNonExistent after delete, got %v", err)
 	}
 }
@@ -803,43 +767,6 @@ func TestProcessedOutbox_Membership(t *testing.T) {
 	}
 	if !processed {
 		t.Fatal("expected outbox to be processed after it is set")
-	}
-}
-
-func TestAssignedIndexRecord_Fee_RoundTrip(t *testing.T) {
-	memDb := db.DisableNotFound(db.NewMemDB())
-
-	withFee := &AssignedIndexRecord{
-		AssignedIndexRecordKey: AssignedIndexRecordKey{DomainId: 1, GlobalInputIndex: 7},
-		AssetId:                hashFromByte(0x31),
-		Amount:                 big.NewInt(10),
-		Fee:                    big.NewInt(1234),
-	}
-	if err := withFee.Save(memDb); err != nil {
-		t.Fatal(err)
-	}
-	got, err := GetAssignedIndexRecord(memDb, 1, 7)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Fee.Cmp(big.NewInt(1234)) != 0 {
-		t.Fatalf("fee mismatch: got %v want 1234", got.Fee)
-	}
-
-	nilFee := &AssignedIndexRecord{
-		AssignedIndexRecordKey: AssignedIndexRecordKey{DomainId: 1, GlobalInputIndex: 8},
-		AssetId:                hashFromByte(0x31),
-		Amount:                 big.NewInt(10),
-	}
-	if err := nilFee.Save(memDb); err != nil {
-		t.Fatal(err)
-	}
-	got, err = GetAssignedIndexRecord(memDb, 1, 8)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.Fee == nil || got.Fee.Sign() != 0 {
-		t.Fatalf("expected zero fee for a nil Fee, got %v", got.Fee)
 	}
 }
 
@@ -1298,7 +1225,7 @@ func TestExportedKeyBuilders_MatchPrefixTable(t *testing.T) {
 		{"ExecutorSetMemberKey", ExecutorSetMemberKey("pillar-a"), "0c" + pillarHex},
 		{"ProcessedOutboxKey", ProcessedOutboxKey(h), "0b" + hHex},
 		{"DomainRecordKey", (&DomainRecordKey{DomainId: 7}).Key(), "01" + "00000007"},
-		{"AssignedIndexRecordKey", (&AssignedIndexRecordKey{DomainId: 7, GlobalInputIndex: 9}).Key(), "05" + "00000007" + "0000000000000009"},
+		{"InputChainHeadKey", InputChainHeadKey(7), "23" + "00000007"},
 		{"ReleaseQueueEntryKey", (&ReleaseQueueEntryKey{DomainId: 7, RegistrationIndex: 9}).Key(), "08" + "00000007" + "0000000000000009"},
 		{"ChunkedInputRecordKey", record.Key(), "0a" + "00000007" + aHex + hHex},
 		{"ChunkedInputChunkKey", (&ChunkedInputChunkKey{ChunkedInputRecordKey: record, StartHeight: 11, ChunkIndex: 3}).Key(), "1c" + "00000007" + aHex + hHex + "000000000000000b" + "00000003"},
@@ -1355,7 +1282,7 @@ func TestExportedVariableNames_DecodeEntries(t *testing.T) {
 	})
 	t.Run("InputSequenceCursor", func(t *testing.T) {
 		store := newDb()
-		in := &InputSequenceCursor{DomainId: 7, ConsumedInputCount: 1, NextBatchId: 2, RecordsSweptThrough: 3, SweptInputCount: 4}
+		in := &InputSequenceCursor{DomainId: 7, ConsumedInputCount: 1, NextBatchId: 2}
 		if err := in.Save(store); err != nil {
 			t.Fatal(err)
 		}
@@ -1384,7 +1311,7 @@ func TestExportedVariableNames_DecodeEntries(t *testing.T) {
 	})
 	t.Run("DomainInputOrdinal", func(t *testing.T) {
 		store := newDb()
-		in := &DomainInputOrdinal{DomainId: 7, Ordinal: 9, GlobalInputIndex: 41, SourceAccountBlockHash: h}
+		in := &DomainInputOrdinal{DomainId: 7, Ordinal: 9, GlobalInputIndex: 41, SourceAccountBlockHash: h, InputChainValueAfter: hashFromByte(0x5C)}
 		if err := in.Save(store); err != nil {
 			t.Fatal(err)
 		}
@@ -1392,7 +1319,21 @@ func TestExportedVariableNames_DecodeEntries(t *testing.T) {
 		if err := ABISettlement.UnpackVariable(out, DomainInputOrdinalVariableName, raw(t, store, DomainInputOrdinalKey(7, 9))); err != nil {
 			t.Fatal(err)
 		}
-		if out.GlobalInputIndex != 41 || out.SourceAccountBlockHash != h {
+		if out.GlobalInputIndex != 41 || out.SourceAccountBlockHash != h || out.InputChainValueAfter != hashFromByte(0x5C) {
+			t.Fatalf("got %+v", out)
+		}
+	})
+	t.Run("InputChainHead", func(t *testing.T) {
+		store := newDb()
+		in := &InputChainHead{DomainId: 7, Value: h}
+		if err := in.Save(store); err != nil {
+			t.Fatal(err)
+		}
+		out := new(InputChainHead)
+		if err := ABISettlement.UnpackVariable(out, InputChainHeadVariableName, raw(t, store, InputChainHeadKey(7))); err != nil {
+			t.Fatal(err)
+		}
+		if out.Value != h {
 			t.Fatalf("got %+v", out)
 		}
 	})
@@ -1656,4 +1597,115 @@ func TestChunkedInputRecord_InputEncoding(t *testing.T) {
 	if !bytes.Equal(other.InputEncoding(source), want) {
 		t.Fatal("encoding depends on Caller, ChunkCount, StartHeight or ReceivedCount")
 	}
+}
+
+func TestInputChainHead_RoundTrip(t *testing.T) {
+	memDb := db.DisableNotFound(db.NewMemDB())
+
+	zero, err := GetInputChainHead(memDb, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if zero.Value != types.ZeroHash {
+		t.Fatalf("expected zero-default head, got %s", zero.Value)
+	}
+
+	if err := (&InputChainHead{DomainId: 3, Value: hashFromByte(0x61)}).Save(memDb); err != nil {
+		t.Fatal(err)
+	}
+	got, err := GetInputChainHead(memDb, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Value != hashFromByte(0x61) {
+		t.Fatalf("head mismatch: got %s", got.Value)
+	}
+	other, err := GetInputChainHead(memDb, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.Value != types.ZeroHash {
+		t.Fatalf("expected domain 4 untouched, got %s", other.Value)
+	}
+}
+
+func TestInputRecord_EncodeAndChain(t *testing.T) {
+	kind8 := "08" +
+		strings.Repeat("24", 32) + // source_account_block_hash
+		strings.Repeat("25", 32) + // target_contract
+		"0000000000000064" + // plasma_limit
+		strings.Repeat("26", 32) + // payload_hash
+		"0000000000001000" // total_size
+	kind8Bytes, err := hex.DecodeString(kind8)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bEncoding, err := hex.DecodeString("01" + strings.Repeat("41", 32))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	a := &InputRecord{
+		InputEncoding:  kind8Bytes,
+		MomentumHeight: 100,
+		MomentumTime:   1700000000,
+		MomentumHash:   hashFromByte(0x31),
+		L1Sender:       repeatedAddress(0x32),
+		UsedPlasma:     21000,
+		Fee:            big.NewInt(300),
+	}
+	b := &InputRecord{
+		InputEncoding:  bEncoding,
+		MomentumHeight: 101,
+		MomentumTime:   1700000010,
+		MomentumHash:   hashFromByte(0x33),
+		L1Sender:       repeatedAddress(0x34),
+	}
+
+	wantA := mustDecodeHex(t, "00000071"+ // len(canonical_input_encoding) = 113
+		kind8+
+		"0000000000000064"+ // momentum_height
+		"000000006553f100"+ // momentum_time
+		strings.Repeat("31", 32)+ // momentum_hash
+		strings.Repeat("32", 20)+ // l1_sender
+		"0000000000005208"+ // used_plasma
+		strings.Repeat("00", 30)+"012c") // fee
+	wantB := mustDecodeHex(t, "00000021"+"01"+strings.Repeat("41", 32)+
+		"0000000000000065"+"000000006553f10a"+
+		strings.Repeat("33", 32)+strings.Repeat("34", 20)+
+		"0000000000000000"+strings.Repeat("00", 32))
+
+	if got := a.Encode(); len(got) != 225 || !bytes.Equal(got, wantA) {
+		t.Fatalf("record A: length %d\n got %x\nwant %x", len(got), got, wantA)
+	}
+	if got := b.Encode(); len(got) != 145 || !bytes.Equal(got, wantB) {
+		t.Fatalf("record B: length %d\n got %x\nwant %x", len(got), got, wantB)
+	}
+
+	v1 := NextInputChainValue(types.ZeroHash, a)
+	if !bytes.Equal(v1.Bytes(), crypto.Hash(make([]byte, 32), wantA)) {
+		t.Fatalf("first chain value mismatch: %s", v1)
+	}
+	v2 := NextInputChainValue(v1, b)
+	if !bytes.Equal(v2.Bytes(), crypto.Hash(v1.Bytes(), wantB)) {
+		t.Fatalf("second chain value mismatch: %s", v2)
+	}
+}
+
+func mustDecodeHex(t *testing.T, s string) []byte {
+	t.Helper()
+	out, err := hex.DecodeString(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// repeatedAddress returns an address whose 20 bytes all equal b.
+func repeatedAddress(b byte) types.Address {
+	var a types.Address
+	for i := range a {
+		a[i] = b
+	}
+	return a
 }

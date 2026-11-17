@@ -146,10 +146,11 @@ func TestSettlement_ExecutorReadPathFixture(t *testing.T) {
 	}
 	settlementCall(t, z, relayMessageStep(g.User1.Address, 1, 0, leaves[0], proofs[0]), nil)
 
-	// Input 2 and batch 1; accepting batch 1 sweeps batch 0's input records.
+	// Input 2 and batch 1.
 	settlementCall(t, z, depositStep(g.User2.Address, types.ZnnTokenStandard, 1, 1, target, 5000), nil)
 	commitment1 := batchCommitment(1, 1, 2, 2, hashFromByteForTest(0x51), hashFromByteForTest(0x52), g.User1.Address, znnDepositSummary(1))
 	settlementCall(t, z, submitBatchStep(g.User1.Address, commitment1), nil)
+	settlementCall(t, z, depositStep(g.User3.Address, types.ZnnTokenStandard, 2, 1, target, 5000), nil)
 
 	settlementCall(t, z, pauseStep(g.User5.Address, 1, false, definition.PauseScopeRelay, true), nil)
 	settlementCall(t, z, pauseStep(g.User5.Address, 0, true, definition.PauseScopeSubmit, true), nil)
@@ -169,10 +170,12 @@ func TestSettlement_ExecutorReadPathFixture(t *testing.T) {
 	common.FailIfErr(t, err)
 	batch1, err := definition.GetBatchEntry(store, 1, 1)
 	common.FailIfErr(t, err)
-	if _, err := definition.GetDomainInputOrdinal(store, 1, 0); err != constants.ErrDataNonExistent {
-		t.Fatalf("ordinal (1, 0): want ErrDataNonExistent, got %v", err)
+	for o := uint64(0); o < 3; o++ {
+		if _, err := definition.GetDomainInputOrdinal(store, 1, o); err != constants.ErrDataNonExistent {
+			t.Fatalf("ordinal (1, %d): want ErrDataNonExistent, got %v", o, err)
+		}
 	}
-	ordinal, err := definition.GetDomainInputOrdinal(store, 1, 2)
+	ordinal, err := definition.GetDomainInputOrdinal(store, 1, 3)
 	common.FailIfErr(t, err)
 	processed, err := definition.IsOutboxProcessed(store, processedOutboxId)
 	common.FailIfErr(t, err)
@@ -186,8 +189,8 @@ func TestSettlement_ExecutorReadPathFixture(t *testing.T) {
 	switch {
 	case frontier.Version != 3:
 		t.Fatalf("frontier momentum version %d want 3", frontier.Version)
-	case cursor.NextBatchId != 2 || cursor.RecordsSweptThrough != 1:
-		t.Fatalf("cursor %+v want NextBatchId 2 and RecordsSweptThrough 1", cursor)
+	case cursor.NextBatchId != 2:
+		t.Fatalf("cursor %+v want NextBatchId 2", cursor)
 	case !batch0.IsFinalized(h):
 		t.Fatalf("batch 0 not finalized at %d (finalizeAtHeight %d)", h, batch0.FinalizeAtHeight)
 	case batch1.IsFinalized(h):
@@ -246,7 +249,7 @@ func TestSettlement_ExecutorReadPathFixture(t *testing.T) {
 		(&definition.BatchEntryKey{DomainId: 1, BatchId: 2}).Key(),
 		definition.DomainInputCounterKey(1),
 		definition.DomainInputOrdinalKey(1, 0),
-		definition.DomainInputOrdinalKey(1, 2),
+		definition.DomainInputOrdinalKey(1, 3),
 		definition.AssetConfigKey(1, assetId),
 		definition.GlobalPauseStateKey(),
 		definition.DomainPauseStateKey(1),

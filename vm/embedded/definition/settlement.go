@@ -140,9 +140,7 @@ const (
 
 		{"type":"variable","name":"inputSequenceCursor","inputs":[
 			{"name":"consumedInputCount","type":"uint64"},
-			{"name":"nextBatchId","type":"uint64"},
-			{"name":"recordsSweptThrough","type":"uint64"},
-			{"name":"sweptInputCount","type":"uint64"}
+			{"name":"nextBatchId","type":"uint64"}
 		]},
 
 		{"type":"variable","name":"domainInputCounter","inputs":[
@@ -151,21 +149,21 @@ const (
 
 		{"type":"variable","name":"domainInputOrdinal","inputs":[
 			{"name":"globalInputIndex","type":"uint64"},
-			{"name":"sourceAccountBlockHash","type":"hash"}
+			{"name":"sourceAccountBlockHash","type":"hash"},
+			{"name":"inputChainValueAfter","type":"hash"}
+		]},
+
+		{"type":"variable","name":"inputChainHead","inputs":[
+			{"name":"value","type":"hash"}
 		]},
 
 		{"type":"variable","name":"receivedInputCounter","inputs":[
 			{"name":"count","type":"uint64"}
 		]},
 
-		{"type":"variable","name":"assignedIndexRecord","inputs":[
-			{"name":"assetId","type":"hash"},
-			{"name":"amount","type":"uint256"},
-			{"name":"fee","type":"uint256"}
-		]},
-
 		{"type":"variable","name":"cumulativeDepositTotal","inputs":[
-			{"name":"cumulativeDeposited","type":"uint256"}
+			{"name":"cumulativeDeposited","type":"uint256"},
+			{"name":"cumulativeCredited","type":"uint256"}
 		]},
 
 		{"type":"variable","name":"conservationCounters","inputs":[
@@ -327,7 +325,7 @@ const (
 	receivedInputCounterVariableName        = "receivedInputCounter"
 	DomainInputCounterVariableName          = "domainInputCounter"
 	DomainInputOrdinalVariableName          = "domainInputOrdinal"
-	assignedIndexRecordVariableName         = "assignedIndexRecord"
+	InputChainHeadVariableName              = "inputChainHead"
 	cumulativeDepositTotalVariableName      = "cumulativeDepositTotal"
 	conservationCountersVariableName        = "conservationCounters"
 	releaseQueueEntryVariableName           = "releaseQueueEntry"
@@ -443,7 +441,6 @@ var (
 	batchEntryPrefix                  = []byte{0x02} // batch entry, key: domainId ‖ batchId (u64 BE)
 	inputSequenceCursorPrefix         = []byte{0x03} // per-domain input cursor, key: domainId
 	receivedInputCounterKey           = []byte{0x04} // global received-input counter, singleton
-	assignedIndexRecordPrefix         = []byte{0x05} // key: domainId ‖ globalInputIndex (u64 BE)
 	cumulativeDepositTotalPrefix      = []byte{0x06} // key: domainId ‖ assetId (32B)
 	conservationCountersPrefix        = []byte{0x07} // key: domainId ‖ assetId (32B)
 	releaseQueueEntryPrefix           = []byte{0x08} // key: domainId ‖ registrationIndex (u64 BE)
@@ -472,6 +469,7 @@ var (
 	domainInputOrdinalPrefix          = []byte{0x20} // key: domainId ‖ ordinal (u64 BE)
 	releaseRateLimitPrefix            = []byte{0x21} // key: domainId (u32 BE)
 	batchWithdrawalTotalPrefix        = []byte{0x22} // key: domainId ‖ batchId (u64 BE) ‖ assetId (32B)
+	inputChainHeadPrefix              = []byte{0x23} // InputChainHead, key: domainId (u32 BE)
 )
 
 func uint32ToBytesBE(v uint32) []byte {
@@ -772,11 +770,9 @@ func GetBatchEntry(context db.DB, domainId uint32, batchId uint64) (*BatchEntry,
 // InputSequenceCursor reads as all zero when absent; NextBatchId == 0
 // means the domain has no accepted batch.
 type InputSequenceCursor struct {
-	DomainId            uint32
-	ConsumedInputCount  uint64 // domain ordinal of the earliest unconsumed input
-	NextBatchId         uint64 // batchId the next accepted batch must carry
-	RecordsSweptThrough uint64 // batches whose input records have been deleted
-	SweptInputCount     uint64 // ordinals whose input records have been deleted
+	DomainId           uint32
+	ConsumedInputCount uint64 // domain ordinal of the earliest unconsumed input
+	NextBatchId        uint64 // batchId the next accepted batch must carry
 }
 
 func InputSequenceCursorKey(domainId uint32) []byte {
@@ -787,8 +783,6 @@ func (c *InputSequenceCursor) Save(context db.DB) error {
 		InputSequenceCursorVariableName,
 		c.ConsumedInputCount,
 		c.NextBatchId,
-		c.RecordsSweptThrough,
-		c.SweptInputCount,
 	)
 	if err != nil {
 		return err
@@ -848,13 +842,16 @@ func GetDomainInputCounter(context db.DB, domainId uint32) (*DomainInputCounter,
 	}
 }
 
-// DomainInputOrdinal maps the ordinal of a domain's input to its global
-// input index and the hash of the send Settlement accepted.
+// DomainInputOrdinal is the per-input record: the global input index,
+// the hash of the send Settlement accepted, and the domain's input
+// chain value after the input. SubmitBatch deletes it when a batch
+// consumes the input.
 type DomainInputOrdinal struct {
 	DomainId               uint32
 	Ordinal                uint64
 	GlobalInputIndex       uint64
 	SourceAccountBlockHash types.Hash
+	InputChainValueAfter   types.Hash
 }
 
 func DomainInputOrdinalKey(domainId uint32, ordinal uint64) []byte {
@@ -865,6 +862,7 @@ func (o *DomainInputOrdinal) Save(context db.DB) error {
 		DomainInputOrdinalVariableName,
 		o.GlobalInputIndex,
 		o.SourceAccountBlockHash,
+		o.InputChainValueAfter,
 	)
 	if err != nil {
 		return err
@@ -884,6 +882,43 @@ func GetDomainInputOrdinal(context db.DB, domainId uint32, ordinal uint64) (*Dom
 		return nil, err
 	}
 	return o, nil
+}
+
+// InputChainHead is a domain's current input chain value; the zero
+// hash before its first input.
+type InputChainHead struct {
+	DomainId uint32
+	Value    types.Hash
+}
+
+func InputChainHeadKey(domainId uint32) []byte {
+	return common.JoinBytes(inputChainHeadPrefix, uint32ToBytesBE(domainId))
+}
+func (h *InputChainHead) Save(context db.DB) error {
+	data, err := ABISettlement.PackVariable(
+		InputChainHeadVariableName,
+		h.Value,
+	)
+	if err != nil {
+		return err
+	}
+	return context.Put(InputChainHeadKey(h.DomainId), data)
+}
+
+// GetInputChainHead returns a zero Value when no head is stored.
+func GetInputChainHead(context db.DB, domainId uint32) (*InputChainHead, error) {
+	if data, err := context.Get(InputChainHeadKey(domainId)); err != nil {
+		return nil, err
+	} else if len(data) == 0 {
+		return &InputChainHead{DomainId: domainId}, nil
+	} else {
+		head := new(InputChainHead)
+		if err := ABISettlement.UnpackVariable(head, InputChainHeadVariableName, data); err != nil {
+			return nil, err
+		}
+		head.DomainId = domainId
+		return head, nil
+	}
 }
 
 // ============================================================================
@@ -919,80 +954,6 @@ func GetReceivedInputCounter(context db.DB) (*ReceivedInputCounter, error) {
 }
 
 // ============================================================================
-// Assigned-index record (per domain)
-// ============================================================================
-
-type AssignedIndexRecordKey struct {
-	DomainId         uint32
-	GlobalInputIndex uint64
-}
-
-func (k *AssignedIndexRecordKey) Key() []byte {
-	return common.JoinBytes(assignedIndexRecordPrefix, uint32ToBytesBE(k.DomainId), uint64ToBytesBE(k.GlobalInputIndex))
-}
-
-type AssignedIndexRecord struct {
-	AssignedIndexRecordKey
-	AssetId types.Hash
-	Amount  *big.Int
-	Fee     *big.Int
-}
-
-func (r *AssignedIndexRecord) Save(context db.DB) error {
-	fee := r.Fee
-	if fee == nil {
-		fee = new(big.Int)
-	}
-	data, err := ABISettlement.PackVariable(
-		assignedIndexRecordVariableName,
-		r.AssetId,
-		r.Amount,
-		fee,
-	)
-	if err != nil {
-		return err
-	}
-	return context.Put(r.Key(), data)
-}
-func (r *AssignedIndexRecord) Delete(context db.DB) error {
-	return context.Delete(r.Key())
-}
-
-func isAssignedIndexRecordKey(key []byte) bool {
-	return len(key) > 0 && key[0] == assignedIndexRecordPrefix[0]
-}
-func unmarshalAssignedIndexRecordKey(key []byte) (uint32, uint64, error) {
-	if !isAssignedIndexRecordKey(key) {
-		return 0, 0, errors.Errorf("invalid key! Not assigned index record key")
-	}
-	return bytesBEToUint32(key[1:5]), bytesBEToUint64(key[5:13]), nil
-}
-func parseAssignedIndexRecord(key, data []byte) (*AssignedIndexRecord, error) {
-	if len(data) == 0 {
-		return nil, constants.ErrDataNonExistent
-	}
-	record := new(AssignedIndexRecord)
-	if err := ABISettlement.UnpackVariable(record, assignedIndexRecordVariableName, data); err != nil {
-		return nil, err
-	}
-	domainId, globalInputIndex, err := unmarshalAssignedIndexRecordKey(key)
-	if err != nil {
-		return nil, err
-	}
-	record.DomainId = domainId
-	record.GlobalInputIndex = globalInputIndex
-	return record, nil
-}
-func GetAssignedIndexRecord(context db.DB, domainId uint32, globalInputIndex uint64) (*AssignedIndexRecord, error) {
-	key := (&AssignedIndexRecordKey{DomainId: domainId, GlobalInputIndex: globalInputIndex}).Key()
-	if data, err := context.Get(key); err != nil {
-		return nil, err
-	} else {
-		return parseAssignedIndexRecord(key, data)
-	}
-}
-
-// ============================================================================
 // Cumulative deposit total (per domain, asset)
 // ============================================================================
 
@@ -1004,12 +965,14 @@ type CumulativeDepositTotal struct {
 	DomainId            uint32
 	AssetId             types.Hash
 	CumulativeDeposited *big.Int
+	CumulativeCredited  *big.Int // depositCredit of the domain's accepted batches; never above CumulativeDeposited
 }
 
 func (c *CumulativeDepositTotal) Save(context db.DB) error {
 	data, err := ABISettlement.PackVariable(
 		cumulativeDepositTotalVariableName,
 		c.CumulativeDeposited,
+		c.CumulativeCredited,
 	)
 	if err != nil {
 		return err
@@ -1021,7 +984,7 @@ func GetCumulativeDepositTotal(context db.DB, domainId uint32, assetId types.Has
 	if data, err := context.Get(key); err != nil {
 		return nil, err
 	} else if len(data) == 0 {
-		return &CumulativeDepositTotal{DomainId: domainId, AssetId: assetId, CumulativeDeposited: big.NewInt(0)}, nil
+		return &CumulativeDepositTotal{DomainId: domainId, AssetId: assetId, CumulativeDeposited: big.NewInt(0), CumulativeCredited: big.NewInt(0)}, nil
 	} else {
 		total := new(CumulativeDepositTotal)
 		if err := ABISettlement.UnpackVariable(total, cumulativeDepositTotalVariableName, data); err != nil {
@@ -1389,9 +1352,46 @@ func (r *ChunkedInputRecord) Delete(context db.DB) error {
 	return context.Delete(r.Key())
 }
 
-// InputKindChunkedInputFinalize is the input_kind of a
-// ChunkedInputFinalize input.
-const InputKindChunkedInputFinalize uint8 = 8
+// input_kind of each admitted input method.
+const (
+	InputKindCallL2               uint8 = 0
+	InputKindDeposit              uint8 = 1
+	InputKindBuyStorage           uint8 = 7
+	InputKindChunkedInputFinalize uint8 = 8
+)
+
+// InputRecord is what Settlement folds into a domain's input hash chain
+// for each admitted input.
+type InputRecord struct {
+	InputEncoding  []byte // the input's canonical encoding
+	MomentumHeight uint64 // of the momentum that confirmed the send
+	MomentumTime   uint64 // its TimestampUnix
+	MomentumHash   types.Hash
+	L1Sender       types.Address // the send's Address
+	UsedPlasma     uint64        // the send's TotalPlasma
+	Fee            *big.Int      // the layer-one fee paid; nil is zero
+}
+
+// Encode returns len(InputEncoding) (u32 BE) ‖ InputEncoding ‖
+// MomentumHeight (u64 BE) ‖ MomentumTime (u64 BE) ‖ MomentumHash ‖
+// L1Sender (20 bytes) ‖ UsedPlasma (u64 BE) ‖ Fee (u256 BE).
+func (r *InputRecord) Encode() []byte {
+	return common.JoinBytes(
+		uint32ToBytesBE(uint32(len(r.InputEncoding))),
+		r.InputEncoding,
+		uint64ToBytesBE(r.MomentumHeight),
+		uint64ToBytesBE(r.MomentumTime),
+		r.MomentumHash.Bytes(),
+		r.L1Sender.Bytes(),
+		uint64ToBytesBE(r.UsedPlasma),
+		common.BigIntToBytes(r.Fee),
+	)
+}
+
+// NextInputChainValue returns SHA3-256(prev ‖ record.Encode()).
+func NextInputChainValue(prev types.Hash, record *InputRecord) types.Hash {
+	return types.BytesToHashPanic(crypto.Hash(prev.Bytes(), record.Encode()))
+}
 
 // InputEncoding returns the canonical input encoding of the
 // ChunkedInputFinalize input that consumes r: input_kind, the finalize

@@ -799,26 +799,18 @@ func feeEpochOf(height uint64) uint64 {
 	return height / constants.FeeEpochMomentums
 }
 
-// accrueBatchFees adds the fees of the batch's assigned-index records to
-// the pending amount of (feeEpochOf(entry.SubmittedAtHeight),
-// entry.ExecutorPillar), and queues that epoch. inputs are the domain's
-// records in [entry.FirstInputSeq, entry.LastInputSeq], supplied by
-// SubmitBatch, so the cost is bounded by MaxBatchInputs.
-func accrueBatchFees(storage db.DB, entry *definition.BatchEntry, inputs []*definition.AssignedIndexRecord) error {
+// accrueBatchFees adds fee to the pending amount of
+// (feeEpochOf(entry.SubmittedAtHeight), entry.ExecutorPillar) and
+// queues that epoch.
+func accrueBatchFees(storage db.DB, entry *definition.BatchEntry, fee *big.Int) error {
 	epoch := feeEpochOf(entry.SubmittedAtHeight)
 
-	sum := new(big.Int)
-	for _, input := range inputs {
-		if input.Fee != nil {
-			sum.Add(sum, input.Fee)
-		}
-	}
-	if sum.Sign() > 0 {
+	if fee.Sign() > 0 {
 		pending, err := definition.GetPendingFee(storage, epoch, entry.ExecutorPillar)
 		if err != nil {
 			return err
 		}
-		pending.Amount.Add(pending.Amount, sum)
+		pending.Amount.Add(pending.Amount, fee)
 		if err := pending.Save(storage); err != nil {
 			return err
 		}
@@ -1182,16 +1174,18 @@ func getInputDomain(context vm_context.AccountVmContext, domainId uint32) (*defi
 	return record, nil
 }
 
-// admitInput assigns the next global input index to an accepted input of
-// domainId. It saves the assigned-index record {assetId, amount, fee} under
-// (domainId, index), adds a positive amount to the (domainId, assetId)
-// cumulative deposit total, and advances the global counter. It also
-// records the global index under the next ordinal of domainId's input
-// sequence and advances the domain counter. Callers run it only after
-// every receive check has passed. A nil amount or fee is
-// zero; an input without a deposit passes types.ZeroHash and nil. The
-// ordinal entry also records sendHash, the hash of the accepted send.
-func admitInput(storage db.DB, domainId uint32, sendHash, assetId types.Hash, amount, fee *big.Int) error {
+// admitInput folds an accepted input of domainId into the domain's
+// input chain from the receive's frontier momentum and the send, and
+// stores the per-input record under the next ordinal of the domain's
+// input sequence. It also adds a positive amount to the (domainId,
+// assetId) cumulative deposit total and advances the global counter.
+// Callers run it only after every receive check has passed. A nil
+// amount or fee is zero; an input without a deposit passes
+// types.ZeroHash and nil. encoding is the input's canonical encoding.
+// For an embedded receive the frontier momentum is the momentum that
+// confirmed the send: consensus fixes the receive's
+// MomentumAcknowledged to it.
+func admitInput(storage db.DB, momentum *nom.Momentum, domainId uint32, sendBlock *nom.AccountBlock, encoding []byte, assetId types.Hash, amount, fee *big.Int) error {
 	counter, err := definition.GetReceivedInputCounter(storage)
 	if err != nil {
 		return err
@@ -1203,26 +1197,39 @@ func admitInput(storage db.DB, domainId uint32, sendHash, assetId types.Hash, am
 		amount = new(big.Int)
 	}
 
-	record := &definition.AssignedIndexRecord{
-		AssignedIndexRecordKey: definition.AssignedIndexRecordKey{DomainId: domainId, GlobalInputIndex: counter.Count},
-		AssetId:                assetId,
-		Amount:                 amount,
-		Fee:                    fee,
-	}
-	if err := record.Save(storage); err != nil {
+	head, err := definition.GetInputChainHead(storage, domainId)
+	if err != nil {
 		return err
 	}
+	head.Value = definition.NextInputChainValue(head.Value, &definition.InputRecord{
+		InputEncoding:  encoding,
+		MomentumHeight: momentum.Height,
+		MomentumTime:   momentum.TimestampUnix,
+		MomentumHash:   momentum.Hash,
+		L1Sender:       sendBlock.Address,
+		UsedPlasma:     sendBlock.TotalPlasma,
+		Fee:            fee,
+	})
 
 	domainCounter, err := definition.GetDomainInputCounter(storage, domainId)
 	if err != nil {
 		return err
 	}
-	ordinal := &definition.DomainInputOrdinal{DomainId: domainId, Ordinal: domainCounter.Count, GlobalInputIndex: counter.Count, SourceAccountBlockHash: sendHash}
+	ordinal := &definition.DomainInputOrdinal{
+		DomainId:               domainId,
+		Ordinal:                domainCounter.Count,
+		GlobalInputIndex:       counter.Count,
+		SourceAccountBlockHash: sendBlock.Hash,
+		InputChainValueAfter:   head.Value,
+	}
 	if err := ordinal.Save(storage); err != nil {
 		return err
 	}
 	domainCounter.Count++
 	if err := domainCounter.Save(storage); err != nil {
+		return err
+	}
+	if err := head.Save(storage); err != nil {
 		return err
 	}
 
@@ -1301,44 +1308,32 @@ func decodeAssetFlowSummary(b []byte) ([]assetFlowEntry, error) {
 	return entries, nil
 }
 
-// verifyAssetFlowDeposits checks a batch's AssetFlowSummary against the
-// deposits recorded at the batch's assigned indices. inputs are the
-// domain's assigned-index records in [firstInputSeq, lastInputSeq],
-// supplied by SubmitBatch, so the cost is bounded by MaxBatchInputs.
-// WithdrawalDebit is not checked here.
-func verifyAssetFlowDeposits(summary []byte, inputs []*definition.AssignedIndexRecord) error {
+// creditDeposits returns the domain's cumulative deposit totals for
+// each asset the summary credits, with the credit added to
+// CumulativeCredited. It returns ErrSettlementInvalidAssetFlow when any
+// would exceed CumulativeDeposited. It writes nothing.
+func creditDeposits(storage db.DB, domainId uint32, summary []byte) ([]*definition.CumulativeDepositTotal, error) {
 	entries, err := decodeAssetFlowSummary(summary)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
-	deposited := make(map[types.Hash]*big.Int)
-	for _, input := range inputs {
-		if input.Amount == nil || input.Amount.Sign() <= 0 {
+	totals := make([]*definition.CumulativeDepositTotal, 0, len(entries))
+	for _, entry := range entries {
+		if entry.DepositCredit.Sign() == 0 {
 			continue
 		}
-		sum, ok := deposited[input.AssetId]
-		if !ok {
-			sum = new(big.Int)
-			deposited[input.AssetId] = sum
+		total, err := definition.GetCumulativeDepositTotal(storage, domainId, entry.AssetId)
+		if err != nil {
+			return nil, err
 		}
-		sum.Add(sum, input.Amount)
-	}
-
-	for _, entry := range entries {
-		sum, ok := deposited[entry.AssetId]
-		if !ok {
-			sum = new(big.Int)
+		total.CumulativeCredited = new(big.Int).Add(total.CumulativeCredited, entry.DepositCredit)
+		if total.CumulativeCredited.Cmp(total.CumulativeDeposited) > 0 {
+			return nil, constants.ErrSettlementInvalidAssetFlow
 		}
-		if entry.DepositCredit.Cmp(sum) != 0 {
-			return constants.ErrSettlementInvalidAssetFlow
-		}
-		delete(deposited, entry.AssetId)
+		totals = append(totals, total)
 	}
-	if len(deposited) != 0 {
-		return constants.ErrSettlementInvalidAssetFlow
-	}
-	return nil
+	return totals, nil
 }
 
 type SettlementDepositParam struct {
@@ -1458,7 +1453,12 @@ func (p *SettlementDepositMethod) ReceiveBlock(context vm_context.AccountVmConte
 		return nil, err
 	}
 
-	if err := admitInput(storage, param.DomainId, sendBlock.Hash, assetId, sendBlock.Amount, nil); err != nil {
+	frontier, err := context.GetFrontierMomentum()
+	if err != nil {
+		return nil, err
+	}
+	encoding := depositInputEncoding(sendBlock.Hash, param, assetId, sendBlock.Amount)
+	if err := admitInput(storage, frontier, param.DomainId, sendBlock, encoding, assetId, sendBlock.Amount, nil); err != nil {
 		return nil, err
 	}
 	return nil, nil
@@ -1543,18 +1543,18 @@ func decodeBatchCommitment(b []byte) (*definition.BatchEntry, types.Address, uin
 	return entry, executor, submittedAtHeight, nil
 }
 
-// collectBatchInputs returns the domain's assigned-index records from
+// collectBatchInputs returns the domain's per-input records from
 // ordinal startOrdinal through the one whose global index is
 // lastInputSeq. The first must have global index firstInputSeq. It
 // returns ErrForbiddenParam when the range is not a contiguous run of
 // the domain's received inputs or holds more than MaxBatchInputs.
-func collectBatchInputs(storage db.DB, domainId uint32, startOrdinal, firstInputSeq, lastInputSeq uint64) ([]*definition.AssignedIndexRecord, error) {
+func collectBatchInputs(storage db.DB, domainId uint32, startOrdinal, firstInputSeq, lastInputSeq uint64) ([]*definition.DomainInputOrdinal, error) {
 	counter, err := definition.GetDomainInputCounter(storage, domainId)
 	if err != nil {
 		return nil, err
 	}
 
-	inputs := make([]*definition.AssignedIndexRecord, 0, constants.MaxBatchInputs)
+	inputs := make([]*definition.DomainInputOrdinal, 0, constants.MaxBatchInputs)
 	for i := uint64(0); i < constants.MaxBatchInputs; i++ {
 		ordinal := startOrdinal + i
 		if ordinal >= counter.Count {
@@ -1568,11 +1568,7 @@ func collectBatchInputs(storage db.DB, domainId uint32, startOrdinal, firstInput
 		if (i == 0 && g != firstInputSeq) || g > lastInputSeq {
 			return nil, constants.ErrForbiddenParam
 		}
-		record, err := definition.GetAssignedIndexRecord(storage, domainId, g)
-		if err != nil {
-			return nil, err
-		}
-		inputs = append(inputs, record)
+		inputs = append(inputs, o)
 		if g == lastInputSeq {
 			return inputs, nil
 		}
@@ -1580,46 +1576,11 @@ func collectBatchInputs(storage db.DB, domainId uint32, startOrdinal, firstInput
 	return nil, constants.ErrForbiddenParam
 }
 
-// sweepFinalizedBatchRecords deletes the assigned-index records and
-// ordinal entries of at most constants.MaxRecordSweepBatchesPerSubmit
-// finalized batches, starting at cursor.RecordsSweptThrough. It stops at
-// the first batch that is not finalized at height. It advances the sweep
-// fields of cursor and does not save it.
-func sweepFinalizedBatchRecords(storage db.DB, height uint64, cursor *definition.InputSequenceCursor) error {
-	for i := 0; i < constants.MaxRecordSweepBatchesPerSubmit && cursor.RecordsSweptThrough < cursor.NextBatchId; i++ {
-		batch, err := definition.GetBatchEntry(storage, cursor.DomainId, cursor.RecordsSweptThrough)
-		if err != nil {
-			return err
-		}
-		if !batch.IsFinalized(height) {
-			return nil
-		}
-		for {
-			o, err := definition.GetDomainInputOrdinal(storage, cursor.DomainId, cursor.SweptInputCount)
-			if err != nil {
-				return err
-			}
-			record := &definition.AssignedIndexRecord{AssignedIndexRecordKey: definition.AssignedIndexRecordKey{DomainId: cursor.DomainId, GlobalInputIndex: o.GlobalInputIndex}}
-			if err := record.Delete(storage); err != nil {
-				return err
-			}
-			if err := o.Delete(storage); err != nil {
-				return err
-			}
-			cursor.SweptInputCount++
-			if o.GlobalInputIndex == batch.LastInputSeq {
-				break
-			}
-		}
-		cursor.RecordsSweptThrough++
-	}
-	return nil
-}
-
 // acceptBatch validates entry against the domain state and, when every
-// check passes, stores it, advances the domain cursor, sweeps the input
-// records of finalized batches and accrues the batch fees. The checks
-// write nothing, so a rejected batch changes no state.
+// check passes, stores it, advances the domain cursor, deletes the
+// per-input records of the inputs it consumes, adds its deposit credits
+// to the cumulative totals and queues its fee epoch. The checks write
+// nothing, so a rejected batch changes no state.
 func acceptBatch(storage db.DB, height uint64, activePillars []*definition.PillarInfo, caller types.Address, entry *definition.BatchEntry) error {
 	paused, err := definition.IsSubmitPaused(storage, entry.DomainId)
 	if err != nil {
@@ -1678,7 +1639,8 @@ func acceptBatch(storage db.DB, height uint64, activePillars []*definition.Pilla
 	if err != nil {
 		return err
 	}
-	if err := verifyAssetFlowDeposits(entry.AssetFlowSummary, inputs); err != nil {
+	totals, err := creditDeposits(storage, entry.DomainId, entry.AssetFlowSummary)
+	if err != nil {
 		return err
 	}
 
@@ -1692,13 +1654,22 @@ func acceptBatch(storage db.DB, height uint64, activePillars []*definition.Pilla
 
 	cursor.ConsumedInputCount += uint64(len(inputs))
 	cursor.NextBatchId++
-	if err := sweepFinalizedBatchRecords(storage, height, cursor); err != nil {
-		return err
+	for _, input := range inputs {
+		if err := input.Delete(storage); err != nil {
+			return err
+		}
+	}
+	for _, total := range totals {
+		if err := total.Save(storage); err != nil {
+			return err
+		}
 	}
 	if err := cursor.Save(storage); err != nil {
 		return err
 	}
-	return accrueBatchFees(storage, entry, inputs)
+	// A protocol_version 1 commitment carries no fee total, so the
+	// batch accrues none.
+	return accrueBatchFees(storage, entry, new(big.Int))
 }
 
 type SettlementSubmitBatchParam struct {
@@ -2458,7 +2429,7 @@ func (p *SettlementChunkedInputFinalizeMethod) ReceiveBlock(context vm_context.A
 	if err != nil {
 		return nil, err
 	}
-	return nil, admitInput(storage, param.DomainId, sendBlock.Hash, types.ZeroHash, nil, fee)
+	return nil, admitInput(storage, frontier, param.DomainId, sendBlock, record.InputEncoding(sendBlock.Hash), types.ZeroHash, nil, fee)
 }
 
 type SettlementCallL2Param struct {
@@ -2471,6 +2442,48 @@ type SettlementBuyStorageParam struct {
 	DomainId   uint32
 	ContractId types.Hash
 	Bytes      uint64
+}
+
+// callL2InputEncoding returns input_kind ‖ sourceHash ‖ target_contract
+// ‖ plasma_limit (u64 BE) ‖ deposit_asset ‖ deposit_amount (u256 BE) ‖
+// payload (u32 BE length, then the bytes). A value-less call passes
+// types.ZeroHash and nil.
+func callL2InputEncoding(sourceHash types.Hash, param *SettlementCallL2Param, assetId types.Hash, amount *big.Int) []byte {
+	return common.JoinBytes(
+		[]byte{definition.InputKindCallL2},
+		sourceHash.Bytes(),
+		param.TargetContract.Bytes(),
+		common.Uint64ToBytes(param.PlasmaLimit),
+		assetId.Bytes(),
+		common.BigIntToBytes(amount),
+		common.Uint32ToBytes(uint32(len(param.Payload))),
+		param.Payload,
+	)
+}
+
+// depositInputEncoding returns input_kind ‖ sourceHash ‖
+// target_contract ‖ plasma_limit (u64 BE) ‖ deposit_asset ‖
+// deposit_amount (u256 BE).
+func depositInputEncoding(sourceHash types.Hash, param *SettlementDepositParam, assetId types.Hash, amount *big.Int) []byte {
+	return common.JoinBytes(
+		[]byte{definition.InputKindDeposit},
+		sourceHash.Bytes(),
+		param.TargetContract.Bytes(),
+		common.Uint64ToBytes(param.PlasmaLimit),
+		assetId.Bytes(),
+		common.BigIntToBytes(amount),
+	)
+}
+
+// buyStorageInputEncoding returns input_kind ‖ sourceHash ‖ contract_id
+// ‖ bytes (u64 BE).
+func buyStorageInputEncoding(sourceHash types.Hash, param *SettlementBuyStorageParam) []byte {
+	return common.JoinBytes(
+		[]byte{definition.InputKindBuyStorage},
+		sourceHash.Bytes(),
+		param.ContractId.Bytes(),
+		common.Uint64ToBytes(param.Bytes),
+	)
 }
 
 // SettlementCallL2Method records an L2 call, with optional value, as an
@@ -2518,14 +2531,19 @@ func (p *SettlementCallL2Method) ReceiveBlock(context vm_context.AccountVmContex
 	}
 
 	storage := context.Storage()
+	assetId, amount := types.ZeroHash, (*big.Int)(nil)
 	if sendBlock.Amount.Sign() > 0 {
-		assetId, err := custodyDeposit(context, param.DomainId, sendBlock)
-		if err != nil {
+		if assetId, err = custodyDeposit(context, param.DomainId, sendBlock); err != nil {
 			return nil, err
 		}
-		return nil, admitInput(storage, param.DomainId, sendBlock.Hash, assetId, sendBlock.Amount, nil)
+		amount = sendBlock.Amount
 	}
-	return nil, admitInput(storage, param.DomainId, sendBlock.Hash, types.ZeroHash, nil, nil)
+	frontier, err := context.GetFrontierMomentum()
+	if err != nil {
+		return nil, err
+	}
+	encoding := callL2InputEncoding(sendBlock.Hash, param, assetId, amount)
+	return nil, admitInput(storage, frontier, param.DomainId, sendBlock, encoding, assetId, amount, nil)
 }
 
 // SettlementBuyStorageMethod charges the per-byte state fee and records
@@ -2584,5 +2602,9 @@ func (p *SettlementBuyStorageMethod) ReceiveBlock(context vm_context.AccountVmCo
 	if err := collectFee(storage, fee, sendBlock); err != nil {
 		return nil, err
 	}
-	return nil, admitInput(storage, param.DomainId, sendBlock.Hash, types.ZeroHash, nil, fee)
+	frontier, err := context.GetFrontierMomentum()
+	if err != nil {
+		return nil, err
+	}
+	return nil, admitInput(storage, frontier, param.DomainId, sendBlock, buyStorageInputEncoding(sendBlock.Hash, param), types.ZeroHash, nil, fee)
 }

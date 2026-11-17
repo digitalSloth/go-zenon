@@ -12,9 +12,6 @@ import (
 
 func expectNoInputState(t *testing.T, z mock.MockZenon, index uint64) {
 	t.Helper()
-	if _, err := definition.GetAssignedIndexRecord(settlementStorage(t, z), chunkedDomain, index); err == nil {
-		t.Fatalf("expected no assigned-index record at index %d", index)
-	}
 	if _, err := definition.GetDomainInputOrdinal(settlementStorage(t, z), chunkedDomain, index); err != constants.ErrDataNonExistent {
 		t.Fatalf("expected no input ordinal %d, got %v", index, err)
 	}
@@ -34,12 +31,7 @@ func TestSettlement_ChunkedInput_StartAndChunkWriteNoInputState(t *testing.T) {
 	expectFeesCollected(t, z, 0)
 
 	settlementCall(t, z, chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, int64(total)*3), nil)
-	if _, err := definition.GetAssignedIndexRecord(settlementStorage(t, z), chunkedDomain, 0); err != nil {
-		t.Fatalf("expected an assigned-index record after finalize, got %v", err)
-	}
-	if _, err := definition.GetDomainInputOrdinal(settlementStorage(t, z), chunkedDomain, 0); err != nil {
-		t.Fatalf("expected an input ordinal after finalize, got %v", err)
-	}
+	expectInputRecord(t, z, chunkedDomain, 0, types.ZeroHash, definition.InputKindChunkedInputFinalize, chunkedFinalizeTail(types.Hash{0x07}, 5000, chunkedPayloadHash, total), int64(total)*3)
 	expectNoInputState(t, z, 1)
 }
 
