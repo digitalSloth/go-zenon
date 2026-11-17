@@ -266,10 +266,6 @@ func TestStateRoot_RootsAndProofsAtEveryHeight(t *testing.T) {
 		}
 		iter.Release()
 
-		if m.Version != nom.StateRootMomentumVersion {
-			continue
-		}
-
 		want, err := trie.RootOfLeaves(paths, values)
 		if err != nil {
 			t.Fatalf("height %d: RootOfLeaves: %v", h, err)
@@ -282,6 +278,10 @@ func TestStateRoot_RootsAndProofsAtEveryHeight(t *testing.T) {
 			t.Fatalf("height %d: stored root %v != root of %d enumerated leaves %v", h, got, len(paths), want)
 		}
 		rootChecked++
+
+		if m.Version != nom.StateRootMomentumVersion {
+			continue
+		}
 
 		root, err := ledgerApi.GetStateRoot(h)
 		if err != nil || root != m.StateRoot {

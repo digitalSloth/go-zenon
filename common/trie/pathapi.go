@@ -19,9 +19,9 @@ var ErrDuplicatePath = errors.New("trie: duplicate path in leaf set")
 // differ in length.
 var ErrLengthMismatch = errors.New("trie: paths and values differ in length")
 
-// leavesFromPaths zips parallel paths/values into the internal leaf form. Returns
-// ErrLengthMismatch if the slices differ in length, and ErrDuplicatePath if paths contains
-// the same path more than once.
+// leavesFromPaths zips parallel paths/values into the internal leaf
+// form. Returns ErrLengthMismatch if the slices differ in length, and
+// ErrDuplicatePath if paths contains the same path more than once.
 func leavesFromPaths(paths []Path, values [][]byte) ([]leaf, error) {
 	if len(paths) != len(values) {
 		return nil, ErrLengthMismatch

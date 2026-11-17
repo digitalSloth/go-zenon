@@ -62,8 +62,9 @@ var (
 // byte (or no byte at all) is a foreign format; NewNodeTree returns ErrFormatMismatch.
 const nsCurrentFormatVersion = byte(0x04)
 
-// ErrFormatMismatch is returned by NewNodeTree when the DB is non-empty and lacks the current
-// format-version marker: the directory holds some other database.
+// ErrFormatMismatch is returned by NewNodeTree when the DB is
+// non-empty and lacks the current format-version marker: the directory
+// holds some other database, or a state tree in another format.
 var ErrFormatMismatch = errors.New("trie: not a state-tree database of this format")
 
 var (

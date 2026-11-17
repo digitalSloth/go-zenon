@@ -165,8 +165,9 @@ func (s *stateTree) bulkBatchSize() uint64 {
 	return stateTreeBuildBulkBatchSize
 }
 
-// open opens the tree's leveldb and NodeTree, and refuses a directory that holds another
-// database or a state tree in another format. A no-op once already open, so Init can be called more than once
+// open opens the tree's leveldb and NodeTree, and refuses a directory
+// that holds another database or a state tree in another format. A
+// no-op once already open, so Init can be called more than once
 // (chain/tests/cache_test.go:279).
 func (s *stateTree) open() error {
 	if s.ldb != nil {

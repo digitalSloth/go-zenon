@@ -2733,6 +2733,22 @@ func TestNodeTreeRejectsMalformedRecords(t *testing.T) {
 			child := put(c, label("long"), rec)
 			return branch(c, label("root"), 0, child, leaf(c, pathWithBit(target, 0)))
 		}},
+		{"self reference below a rising level", true, func(c *crafter) types.Hash {
+			// A level 5 record under a level 2 root whose left
+			// child is itself: only the rep-path walk reaches it.
+			x := label("x")
+			put(c, x, serializeInternal(&diskInternal{
+				level:   5,
+				leftId:  x,
+				rightId: leaf(c, pathWithBit(target, 5)),
+			}))
+			root := &diskInternal{
+				level:   2,
+				leftId:  x,
+				rightId: leaf(c, pathWithBit(target, 2)),
+			}
+			return put(c, label("root"), serializeInternal(root))
+		}},
 		{"leaf against its parent's routing bit", true, func(c *crafter) types.Hash {
 			bad := leaf(c, pathWithBit(target, 0))
 			other := leaf(c, pathWithBit(pathWithBit(target, 0), 9))

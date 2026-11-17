@@ -183,8 +183,9 @@ func TestVerifyByPathRoundTrip(t *testing.T) {
 	}
 }
 
-// TestPathAPILengthMismatch verifies that RootOfLeaves and ProveByPath return
-// ErrLengthMismatch, without panicking, when paths and values differ in length.
+// TestPathAPILengthMismatch verifies that RootOfLeaves and ProveByPath
+// return ErrLengthMismatch, without panicking, when paths and values
+// differ in length.
 func TestPathAPILengthMismatch(t *testing.T) {
 	var p types.Hash
 	p[0] = 0xAA
