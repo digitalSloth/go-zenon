@@ -164,3 +164,41 @@ func TestStateTree_OpenRefusesForeignDB(t *testing.T) {
 		t.Fatalf("foreign key = %q, %v; want \"foreign\"", got, err)
 	}
 }
+
+// TestStateTree_OpenRefusesPreviousFormat asserts that open refuses a
+// directory holding a state tree in another format, names the directory
+// and both remedies in the error, and leaves the format byte untouched.
+func TestStateTree_OpenRefusesPreviousFormat(t *testing.T) {
+	dir := t.TempDir()
+	prev, err := leveldb.OpenFile(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := prev.Put([]byte{0x05}, []byte{0x03}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := prev.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	err = newStateTree(dir, false).open()
+	if !errors.Is(err, trie.ErrFormatMismatch) {
+		t.Fatalf("open on a previous-format DB = %v, want ErrFormatMismatch", err)
+	}
+	msg := err.Error()
+	for _, want := range []string{dir, "another format", "delete the directory", "empty one"} {
+		if !strings.Contains(msg, want) {
+			t.Fatalf("error %q does not contain %q", msg, want)
+		}
+	}
+
+	reopened, err := leveldb.OpenFile(dir, nil)
+	if err != nil {
+		t.Fatalf("reopen directory: %v", err)
+	}
+	defer reopened.Close()
+	got, err := reopened.Get([]byte{0x05}, nil)
+	if err != nil || len(got) != 1 || got[0] != 0x03 {
+		t.Fatalf("format byte = %x, %v; want 03", got, err)
+	}
+}
