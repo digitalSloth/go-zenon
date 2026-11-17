@@ -20,7 +20,8 @@ func proofRulesFixture(t *testing.T) (root types.Hash, paths []Path, values [][]
 	return root, paths, values
 }
 
-// TestDecodeProofStructuralRules checks each decoder rule on its own byte string.
+// TestDecodeProofStructuralRules checks each decoder rule on its own
+// byte string.
 func TestDecodeProofStructuralRules(t *testing.T) {
 	_, paths, values := proofRulesFixture(t)
 	_, _, inclusion, err := ProveByPath(paths, values, paths[0])
@@ -71,7 +72,8 @@ func TestDecodeProofStructuralRules(t *testing.T) {
 	}
 }
 
-// TestDecodeProofRoundTrip checks that decodeProof inverts encodeProof, with levels ascending.
+// TestDecodeProofRoundTrip checks that decodeProof inverts encodeProof,
+// with levels ascending.
 func TestDecodeProofRoundTrip(t *testing.T) {
 	_, paths, values := proofRulesFixture(t)
 	for _, target := range append(append([]Path{}, paths...), Path(types.NewHash([]byte("absent")))) {
@@ -94,8 +96,9 @@ func TestDecodeProofRoundTrip(t *testing.T) {
 	}
 }
 
-// TestVerifyWellFormedMismatchIsFalseNil checks that a well-formed proof that does not prove the
-// claim returns (false, nil), never an error.
+// TestVerifyWellFormedMismatchIsFalseNil checks that a well-formed
+// proof that does not prove the claim returns (false, nil), never an
+// error.
 func TestVerifyWellFormedMismatchIsFalseNil(t *testing.T) {
 	root, paths, values := proofRulesFixture(t)
 	absent := Path(types.NewHash([]byte("absent")))
@@ -125,9 +128,9 @@ func TestVerifyWellFormedMismatchIsFalseNil(t *testing.T) {
 	}
 }
 
-// TestVerifyAbsenceRejectsOtherLeafOffPath checks that a kind 2 proof whose other leaf does not
-// share the target's bits at every recorded level is rejected.
-func TestVerifyAbsenceRejectsOtherLeafOffPath(t *testing.T) {
+// TestVerifyAbsenceRejectsTamperedOtherLeaf checks that a kind 2 proof
+// with an altered other path is rejected with (false, nil).
+func TestVerifyAbsenceRejectsTamperedOtherLeaf(t *testing.T) {
 	root, paths, values := proofRulesFixture(t)
 	absent := Path(types.NewHash([]byte("absent")))
 	_, _, absence, err := ProveByPath(paths, values, absent)
@@ -147,8 +150,8 @@ func TestVerifyAbsenceRejectsOtherLeafOffPath(t *testing.T) {
 	}
 }
 
-// TestHashDomainSeparation checks that leaf and node preimages are tagged and that a node hash
-// binds its level.
+// TestHashDomainSeparation checks that leaf and node preimages are
+// tagged and that a node hash binds its level.
 func TestHashDomainSeparation(t *testing.T) {
 	a, b := types.NewHash([]byte("a")), types.NewHash([]byte("b"))
 	if InternalHash(3, a, b) == InternalHash(4, a, b) {

@@ -9,20 +9,25 @@ import (
 	"github.com/zenon-network/go-zenon/common/types"
 )
 
-// Proof format. All integers are big-endian; a proof carries neither the key nor the value.
+// Proof format. All integers are big-endian; a proof carries neither
+// the key nor the value.
 //
 //	kind     : u8        // 0 = absent, empty tree
 //	                     // 1 = present
-//	                     // 2 = absent, the walk ends at another key's leaf
-//	levels   : 32 bytes  // bit i (same bit order as a path) is set iff i is a level of the walk
-//	siblings : 32 bytes × popcount(levels), the sibling of the highest set level first
+//	                     // 2 = absent, the walk ends at another
+//	                     //     key's leaf
+//	levels   : 32 bytes  // bit i (same bit order as a path) is set
+//	                     // iff i is a level of the walk
+//	siblings : 32 bytes × popcount(levels), the sibling of the
+//	           highest set level first
 //	// kind 2 only:
-//	other_path       : 32 bytes // the path of the leaf the walk ends at
+//	other_path       : 32 bytes // the leaf the walk ends at
 //	other_value_len  : u32
 //	other_value_hash : 32 bytes
 //
-// The levels of a walk are the levels of the nodes it passes; its siblings are the children it
-// did not take. For a given tree and key exactly one byte string is a valid proof.
+// The levels of a walk are the levels of the nodes it passes; its
+// siblings are the children it did not take. For a given tree and key
+// exactly one byte string is a valid proof.
 //
 // The verifier is pure: it depends only on common/crypto + common/types and never touches a
 // database, so it can run in a light client.
@@ -38,8 +43,9 @@ const (
 
 var ErrProofMalformed = errors.New("trie: malformed proof")
 
-// walkProof is one walk: what every prover fills, what encodeProof writes and what decodeProof
-// returns. The zero value is a kind 0 proof.
+// walkProof is one walk: what every prover fills, what encodeProof
+// writes and what decodeProof returns. The zero value is a kind 0
+// proof.
 type walkProof struct {
 	kind     byte
 	levels   []int        // ascending: levels[0] is the root's level
@@ -51,9 +57,10 @@ type walkProof struct {
 	otherValueHash types.Hash
 }
 
-// endAtLeaf ends the walk at a leaf. A leaf at the target's path makes the proof kind 1 and
-// returns (true, leafValue). Any other leaf makes it kind 2, recording that leaf's path, length
-// and value hash, and returns (false, nil).
+// endAtLeaf ends the walk at a leaf. A leaf at the target's path makes
+// the proof kind 1 and returns (true, leafValue). Any other leaf makes
+// it kind 2, recording that leaf's path, length and value hash, and
+// returns (false, nil).
 func (w *walkProof) endAtLeaf(target, leafPath types.Hash, leafValue []byte) (present bool, value []byte) {
 	if leafPath == target {
 		w.kind = proofKindPresent
@@ -74,8 +81,8 @@ func bitmapSet(bm []byte, i int) {
 	bm[i>>3] |= 1 << (7 - uint(i&7))
 }
 
-// encodeProof serializes a walk: kind, level bitmap, siblings from the highest level to the
-// lowest, then (kind 2) the other leaf.
+// encodeProof serializes a walk: kind, level bitmap, siblings from the
+// highest level to the lowest, then (kind 2) the other leaf.
 func encodeProof(w *walkProof) []byte {
 	size := proofHeaderBytes + len(w.siblings)*types.HashSize
 	if w.kind == proofKindAbsent {
@@ -97,9 +104,10 @@ func encodeProof(w *walkProof) []byte {
 	return out
 }
 
-// decodeProof parses a proof, rejecting every byte string that is not the encoding of a walk:
-// too short or an unknown kind, a length that does not match the bitmap, a zero sibling, or
-// kind 0 with a level set.
+// decodeProof parses a proof, rejecting every byte string that is not
+// the encoding of a walk: too short or an unknown kind, a length that
+// does not match the bitmap, a zero sibling, or kind 0 with a level
+// set.
 func decodeProof(proof []byte) (*walkProof, error) {
 	if len(proof) < proofHeaderBytes || proof[0] > proofKindAbsent {
 		return nil, ErrProofMalformed
@@ -142,9 +150,10 @@ func decodeProof(proof []byte) (*walkProof, error) {
 	return w, nil
 }
 
-// verifyWalk checks a claim, present with `value` or absent, for `path` against `root`. A proof
-// that does not decode returns (false, ErrProofMalformed); a well-formed proof that does not
-// prove the claim returns (false, nil).
+// verifyWalk checks a claim, present with `value` or absent, for `path`
+// against `root`. A proof that does not decode returns (false,
+// ErrProofMalformed); a well-formed proof that does not prove the claim
+// returns (false, nil).
 func verifyWalk(root, path types.Hash, present bool, value, proof []byte) (bool, error) {
 	w, err := decodeProof(proof)
 	if err != nil {
@@ -181,15 +190,17 @@ func verifyWalk(root, path types.Hash, present bool, value, proof []byte) (bool,
 	return cur == root, nil
 }
 
-// VerifyProofByPath reports whether `proof` proves that `path` holds `value` under `root`.
-// `path` is the 32-byte SMT position directly (no key hashing). Used by the L2 executor, whose
-// keys are already SHA3 outputs. A nil value claims a zero-length value. Pure; no DB.
+// VerifyProofByPath reports whether `proof` proves that `path` holds
+// `value` under `root`. `path` is the 32-byte SMT position directly (no
+// key hashing). Used by the L2 executor, whose keys are already SHA3
+// outputs. A nil value claims a zero-length value. Pure; no DB.
 func VerifyProofByPath(root types.Hash, path Path, value, proof []byte) (bool, error) {
 	return verifyWalk(root, types.Hash(path), true, value, proof)
 }
 
-// VerifyAbsenceByPath reports whether `proof` proves that `path` is absent under `root`.
-// `path` is the 32-byte SMT position directly (no key hashing). Pure.
+// VerifyAbsenceByPath reports whether `proof` proves that `path` is
+// absent under `root`. `path` is the 32-byte SMT position directly (no
+// key hashing). Pure.
 func VerifyAbsenceByPath(root types.Hash, path Path, proof []byte) (bool, error) {
 	return verifyWalk(root, types.Hash(path), false, nil, proof)
 }

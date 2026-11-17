@@ -14,7 +14,8 @@ type leaf struct {
 }
 
 // sortLeaves orders leaves by path ascending. Once sorted, the leaves on each side of a
-// bit split at any level are contiguous, which is what lets subtreeRoot/proveLeaves recurse
+// bit split at any level are contiguous, which is what lets
+// subtreeRoot/proveLeaves recurse
 // with simple slice partitioning.
 func sortLeaves(leaves []leaf) {
 	sort.Slice(leaves, func(i, j int) bool {
@@ -42,9 +43,10 @@ func rootOfLeaves(leaves []leaf) types.Hash {
 	return subtreeRoot(s, 0)
 }
 
-// subtreeRoot hashes a path-sorted, duplicate-free slice whose paths agree on every bit
-// below `start`. The result is emptyHash, the leaf hash, or the node hash at the level where
-// the first and last path first differ (sorted order puts the extreme paths furthest apart).
+// subtreeRoot hashes a path-sorted, duplicate-free slice whose paths
+// agree on every bit below `start`. The result is emptyHash, the leaf
+// hash, or the node hash at the level where the first and last path
+// first differ (sorted order puts the extreme paths furthest apart).
 func subtreeRoot(sorted []leaf, start int) types.Hash {
 	switch len(sorted) {
 	case 0:
@@ -59,9 +61,10 @@ func subtreeRoot(sorted []leaf, start int) types.Hash {
 	return InternalHash(uint8(d), left, right)
 }
 
-// proveLeaves walks `target` down the path-sorted leaf set. At each step the walk takes the
-// node's level d, records (d, root of the subtree off the target's side), and descends into the
-// target's side. It ends at a leaf or on an empty set (see walkProof.endAtLeaf).
+// proveLeaves walks `target` down the path-sorted leaf set. At each
+// step the walk takes the node's level d, records (d, root of the
+// subtree off the target's side), and descends into the target's side.
+// It ends at a leaf or on an empty set (see walkProof.endAtLeaf).
 func proveLeaves(sorted []leaf, target types.Hash) (present bool, value []byte, w walkProof) {
 	cur := sorted
 	start := 0

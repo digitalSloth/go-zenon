@@ -8,7 +8,7 @@ import (
 )
 
 func TestEmptyRoot(t *testing.T) {
-	// Under the constant-zero profile, the empty tree root is the 32-byte zero hash.
+	// The empty tree's root is the 32-byte zero hash.
 	if got := rootOfLeaves(nil); got != (types.Hash{}) {
 		t.Fatalf("empty root = %v, want zero hash", got)
 	}

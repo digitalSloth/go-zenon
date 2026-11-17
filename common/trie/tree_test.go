@@ -25,11 +25,12 @@ func newMemTree(t *testing.T) *Tree {
 	return tr
 }
 
-// oracleSubtree is an independent reference root computation written straight from the
-// recursive definition: it partitions by explicit filtering at each level (rather than the
-// sorted-slice + binary-search path used by the production subtreeRoot) and descends a level
-// when one side of the split is empty, so the two agreeing is a real cross-check of the
-// structural logic.
+// oracleSubtree is an independent reference root computation written
+// straight from the recursive definition: it partitions by explicit
+// filtering at each level (rather than the sorted-slice + binary-search
+// path used by the production subtreeRoot) and descends a level when
+// one side of the split is empty, so the two agreeing is a real
+// cross-check of the structural logic.
 func oracleSubtree(items []leaf, level int) types.Hash {
 	switch len(items) {
 	case 0:

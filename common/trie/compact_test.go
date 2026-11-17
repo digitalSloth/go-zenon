@@ -20,7 +20,8 @@ func TestCompactEmpty(t *testing.T) {
 	}
 }
 
-// TestCompactSingleLeaf checks that a single-leaf tree root equals LeafHash(path, value).
+// TestCompactSingleLeaf checks that a single-leaf tree root equals
+// LeafHash(path, value).
 func TestCompactSingleLeaf(t *testing.T) {
 	ct := NewCompactTree()
 	path := types.NewHash([]byte("hello"))
@@ -513,8 +514,9 @@ func TestCompactProveByPathDifferential(t *testing.T) {
 	}
 }
 
-// TestCompactInsertCopiesValue checks that Insert stores its own copy of the value: a caller
-// that overwrites its slice afterwards changes neither the root nor the proved value.
+// TestCompactInsertCopiesValue checks that Insert stores its own copy
+// of the value: a caller that overwrites its slice afterwards changes
+// neither the root nor the proved value.
 func TestCompactInsertCopiesValue(t *testing.T) {
 	ct := NewCompactTree()
 	path := types.NewHash([]byte("copy"))
@@ -541,8 +543,9 @@ func TestCompactInsertCopiesValue(t *testing.T) {
 	}
 }
 
-// TestCompactCopyIsSnapshot checks that a by-value copy of a CompactTree keeps its root,
-// proofs and proved values through later writes on the original.
+// TestCompactCopyIsSnapshot checks that a by-value copy of a
+// CompactTree keeps its root, proofs and proved values through later
+// writes on the original.
 func TestCompactCopyIsSnapshot(t *testing.T) {
 	t.Run("populated", func(t *testing.T) {
 		ct := NewCompactTree()
@@ -597,8 +600,10 @@ func TestCompactCopyIsSnapshot(t *testing.T) {
 	})
 }
 
-// TestCompactDifferential runs 100 seeded sequences of 100 leaf-set-changing operations each
-// and checks the root against rootOfLeaves over a reference map after every operation.
+// TestCompactDifferential runs 100 seeded sequences of 100
+// leaf-set-changing operations each and checks the root against
+// oracleRoot, the recursive definition, over a reference map after
+// every operation.
 func TestCompactDifferential(t *testing.T) {
 	for seed := int64(0); seed < 100; seed++ {
 		rng := rand.New(rand.NewSource(seed))
@@ -612,7 +617,8 @@ func TestCompactDifferential(t *testing.T) {
 			for {
 				var p types.Hash
 				if prefixed {
-					// Share a long prefix with base: bits from a per-path position are random.
+					// Share a long prefix with base: bits from a
+					// per-path position are random.
 					p = base
 					pos := 192 + rng.Intn(64)
 					var r types.Hash
@@ -684,5 +690,42 @@ func TestCompactDifferential(t *testing.T) {
 				t.Fatalf("seed %d, %d changes: root %x, want %x", seed, changed, got, want)
 			}
 		}
+	}
+}
+
+// TestCompactProveValueIsCopy checks that writing into a value returned
+// by ProveByPath changes neither the tree, its root nor its proofs.
+func TestCompactProveValueIsCopy(t *testing.T) {
+	ct := NewCompactTree()
+	var paths []Path
+	for i := 0; i < 8; i++ {
+		p := Path(types.NewHash([]byte{0xB0, byte(i)}))
+		paths = append(paths, p)
+		ct.Insert(p, []byte{byte(i), 1, 2})
+	}
+	wantRoot := ct.Root()
+	_, wantValue, wantProof := ct.ProveByPath(paths[0])
+	wantValue = append([]byte(nil), wantValue...)
+
+	present, value, _ := ct.ProveByPath(paths[0])
+	if !present {
+		t.Fatal("leaf not present")
+	}
+	for i := range value {
+		value[i] ^= 0xFF
+	}
+
+	present, again, proof := ct.ProveByPath(paths[0])
+	if !present || !bytes.Equal(again, wantValue) {
+		t.Fatalf("value after caller write = %x, want %x", again, wantValue)
+	}
+	if !bytes.Equal(proof, wantProof) {
+		t.Fatal("proof changed after the caller wrote into the value")
+	}
+	if got := ct.Root(); got != wantRoot {
+		t.Fatalf("root changed to %x, want %x", got, wantRoot)
+	}
+	if ok, err := VerifyProofByPath(wantRoot, paths[0], again, proof); !ok || err != nil {
+		t.Fatalf("proof no longer verifies: (%v, %v)", ok, err)
 	}
 }

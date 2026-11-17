@@ -30,10 +30,13 @@ import (
 //	Leaf:     0x00 ‖ path[32] ‖ value[...]           (variable length, ≥33 bytes)
 //	Internal: 0x01 ‖ level[2] ‖ leftHash[32] ‖ leftId[32] ‖ rightHash[32] ‖ rightId[32]  (131 bytes)
 //
-// The leaf stores the raw value bytes. The id is LeafHash(path, value). An internal node's id is
-// InternalHash(level, leftId, rightId), so every id is the hash of the subtree it roots.
+// The leaf stores the raw value bytes. The id is LeafHash(path, value).
+// An internal node's id is InternalHash(level, leftId, rightId), so
+// every id is the hash of the subtree it roots.
 //
-// The zero hash is used as a sentinel for "empty child" in Internal nodes.
+// Every id is non-zero. The zero hash stands for the empty tree: a
+// version root, or a subtree that a commit emptied. An internal record
+// never holds a zero child.
 //
 // Format check: if the DB is non-empty and the format-version key is absent or holds another
 // byte, NewNodeTree returns ErrFormatMismatch and the caller refuses the directory.
@@ -89,8 +92,9 @@ const (
 	nsInternalSize = 1 + 2 + 32 + 32 + 32 + 32 // tag + level + leftHash + leftId + rightHash + rightId
 )
 
-// zeroHash is the "empty child" sentinel inside Internal nodes. Real node ids are sha3 outputs
-// and are never zero, so this is unambiguous.
+// zeroHash stands for the empty tree: a version root, or a subtree that
+// a commit emptied. Real node ids are sha3 outputs and are never zero,
+// so this is unambiguous. An internal record never holds a zero child.
 var zeroHash types.Hash
 
 // ---- on-disk node representations ----
@@ -116,7 +120,8 @@ type diskInternal struct {
 	rightId   types.Hash
 }
 
-// id returns the internal node's storage id: InternalHash(level, leftHash, rightHash).
+// id returns the internal node's storage id: InternalHash(level,
+// leftHash, rightHash).
 func (n *diskInternal) id() types.Hash {
 	return InternalHash(uint8(n.level), n.leftHash, n.rightHash)
 }
@@ -407,7 +412,8 @@ func (t *NodeTree) rootAt(height uint64) (types.Hash, error) {
 	if rootId == zeroHash {
 		return emptyHash, nil
 	}
-	// A stored root id is the root hash: a node id is the hash of its subtree.
+	// A stored root id is the root hash: a node id is the hash of its
+	// subtree.
 	return rootId, nil
 }
 
@@ -535,9 +541,10 @@ func (ctx *commitCtx) writeNode(id types.Hash, data []byte) {
 
 // ---- CoW commit engine ----
 
-// applyChanges applies inserts and deletes to the subtree rooted at `nodeId` (whose leaves
-// agree on every bit above `level`) by copy-on-write. Returns the new subtree's id, which is
-// also its hash. An unchanged subtree is returned as is, without loading it.
+// applyChanges applies inserts and deletes to the subtree rooted at
+// `nodeId` (whose leaves agree on every bit above `level`) by
+// copy-on-write. Returns the new subtree's id, which is also its hash.
+// An unchanged subtree is returned as is, without loading it.
 func (ctx *commitCtx) applyChanges(
 	nodeId types.Hash,
 	level int,
@@ -623,7 +630,8 @@ func (ctx *commitCtx) applyToInternal(
 			return zeroHash, err
 		}
 
-		// Partition changes: those diverging in the shared prefix vs those entering the branch at M.
+		// Partition changes: those diverging in the shared prefix vs
+		// those entering the branch at M.
 		chainDivInserts := map[types.Hash][]byte{}
 		branchInserts := map[types.Hash][]byte{}
 		chainDivDeletes := map[types.Hash]bool{}
@@ -719,7 +727,8 @@ func (ctx *commitCtx) applyToInternalAtLevel(
 	}
 
 	if newLeftId == zeroHash {
-		// The right side survives (or both are empty) and takes this node's place.
+		// The right side survives (or both are empty) and takes this
+		// node's place.
 		return newRightId, nil
 	}
 	if newRightId == zeroHash {
@@ -728,8 +737,9 @@ func (ctx *commitCtx) applyToInternalAtLevel(
 	return ctx.makeInternalNode(M, newLeftId, newRightId)
 }
 
-// makeInternalNode creates (or reuses) a diskInternal node at `level` over two non-empty
-// children and returns its id. Handles content-addressed dedup and child refcount increments.
+// makeInternalNode creates (or reuses) a diskInternal node at `level`
+// over two non-empty children and returns its id. Handles
+// content-addressed dedup and child refcount increments.
 func (ctx *commitCtx) makeInternalNode(
 	level int,
 	leftId, rightId types.Hash,
@@ -756,8 +766,9 @@ func (ctx *commitCtx) makeInternalNode(
 	return id, nil
 }
 
-// buildSubtree builds a compact subtree from scratch from a map of (path, rawValue) pairs,
-// whose paths agree on every bit above `level`, and returns its id.
+// buildSubtree builds a compact subtree from scratch from a map of
+// (path, rawValue) pairs, whose paths agree on every bit above `level`,
+// and returns its id.
 func (ctx *commitCtx) buildSubtree(
 	level int,
 	leaves map[types.Hash][]byte,
@@ -880,9 +891,10 @@ func (ctx *commitCtx) collectLeavesInto(id types.Hash, out map[types.Hash][]byte
 	return nil
 }
 
-// Prove returns the raw value (nil if absent) and a proof for key at the committed version
-// identifier. It walks the stored nodes from the version's root. Returns ErrNoVersion if the
-// height is not retained, and ErrCorrupt if the walk meets a missing record.
+// Prove returns the raw value (nil if absent) and a proof for key at
+// the committed version identifier. It walks the stored nodes from the
+// version's root. Returns ErrNoVersion if the height is not retained,
+// and ErrCorrupt if the walk meets a missing record.
 func (t *NodeTree) Prove(identifier types.HashHeight, key []byte) (value []byte, proof []byte, err error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -926,9 +938,10 @@ func (rc *readCtx) loadNode(id types.Hash) (interface{}, error) {
 	return deserializeNode(data)
 }
 
-// prove walks `target` from rootId: at each internal record it appends the level and the
-// untaken child's id, then descends into the taken child. It ends at a leaf record or, for the
-// zero root, at the empty tree. A zero child id or a missing record is ErrCorrupt.
+// prove walks `target` from rootId: at each internal record it appends
+// the level and the untaken child's id, then descends into the taken
+// child. It ends at a leaf record or, for the zero root, at the empty
+// tree. A zero child id or a missing record is ErrCorrupt.
 func (rc *readCtx) prove(rootId, target types.Hash) (present bool, value []byte, w walkProof, err error) {
 	if rootId == zeroHash {
 		return false, nil, w, nil

@@ -1822,8 +1822,8 @@ func TestNodeTreeFormatMismatch(t *testing.T) {
 	}
 }
 
-// TestNodeTreeRefusesPreviousFormat verifies that a database stamped with the previous format
-// byte is refused rather than opened.
+// TestNodeTreeRefusesPreviousFormat verifies that a database stamped
+// with the previous format byte is refused rather than opened.
 func TestNodeTreeRefusesPreviousFormat(t *testing.T) {
 	ldb, err := leveldb.Open(storage.NewMemStorage(), nil)
 	if err != nil {
@@ -1839,8 +1839,8 @@ func TestNodeTreeRefusesPreviousFormat(t *testing.T) {
 	}
 }
 
-// TestNodeTreeProveMissingRecordIsCorrupt verifies that Prove through a deleted leaf record
-// returns ErrCorrupt rather than a proof.
+// TestNodeTreeProveMissingRecordIsCorrupt verifies that Prove through a
+// deleted leaf record returns ErrCorrupt rather than a proof.
 func TestNodeTreeProveMissingRecordIsCorrupt(t *testing.T) {
 	nt := newMemNodeTree(t)
 	keys := [][]byte{accountKey(0x03, 0x01), accountKey(0x03, 0x02), accountKey(0x04, 0x03)}
@@ -1864,8 +1864,8 @@ func TestNodeTreeProveMissingRecordIsCorrupt(t *testing.T) {
 	}
 }
 
-// TestNodeTreeFormatVersionPersisted verifies that a fresh DB gets the format-version key written
-// and a re-open succeeds.
+// TestNodeTreeFormatVersionPersisted verifies that a fresh DB gets the
+// format-version key written and a re-open succeeds.
 func TestNodeTreeFormatVersionPersisted(t *testing.T) {
 	ldb, err := leveldb.Open(storage.NewMemStorage(), nil)
 	if err != nil {
@@ -1887,7 +1887,8 @@ func TestNodeTreeFormatVersionPersisted(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Second open on the same DB must succeed (format-version key is present).
+	// Second open on the same DB must succeed (format-version key is
+	// present).
 	nt2, err := NewNodeTree(ldb)
 	if err != nil {
 		t.Fatalf("second open: %v", err)

@@ -2,12 +2,14 @@ package trie
 
 // Conformance test against testdata/smt-v2-test-vectors.json.
 //
-// Vector "key" fields are already the 32-byte PATH (tree position), not raw application keys, so
-// proofs are checked through the path-native API (VerifyProofByPath / VerifyAbsenceByPath). The
-// key-hashing VerifyProof / VerifyAbsence wrappers are tested separately in proof_test.go.
+// Vector "key" fields are already the 32-byte PATH (tree position), not
+// raw application keys, so proofs are checked through the path-native
+// API (VerifyProofByPath / VerifyAbsenceByPath). The key-hashing
+// VerifyProof / VerifyAbsence wrappers are tested separately in
+// proof_test.go.
 //
-// A disagreement between this package and a vector is reported with the vector id and is never
-// resolved by adjusting the code to a guess.
+// A disagreement between this package and a vector is reported with the
+// vector id and is never resolved by adjusting the code to a guess.
 
 import (
 	"bytes"
@@ -148,7 +150,8 @@ func hexValue(t *testing.T, s string) []byte {
 	return mustDecodeHex(t, s)
 }
 
-// stateToLeaves converts a state map (hex path -> hex value) into a []leaf.
+// stateToLeaves converts a state map (hex path -> hex value) into a
+// []leaf.
 func stateToLeaves(t *testing.T, state map[string]string) []leaf {
 	t.Helper()
 	leaves := make([]leaf, 0, len(state))
@@ -205,7 +208,8 @@ func applyOpTree(t *testing.T, ct *CompactTree, op smtOp) {
 	}
 }
 
-// nodeKey identifies an internal node by its level, child hashes and own hash, all hex.
+// nodeKey identifies an internal node by its level, child hashes and
+// own hash, all hex.
 type nodeKey struct {
 	level             int
 	left, right, hash string
@@ -223,7 +227,8 @@ func collectNodes(n cNode, out map[nodeKey]bool) {
 	collectNodes(v.right, out)
 }
 
-// checkProofVector checks one expected_*_proof against both provers and the verifiers.
+// checkProofVector checks one expected_*_proof against both provers and
+// the verifiers.
 func checkProofVector(t *testing.T, id string, p *smtProofVector, root types.Hash, paths []Path, values [][]byte, ct *CompactTree) {
 	t.Helper()
 	key := Path(mustHash(t, p.Key))
@@ -440,8 +445,9 @@ func checkRootVector(t *testing.T, vec smtVector) {
 		}
 	}
 
-	// 8. CV-PATH-1: the path-native verifier accepts the vector key as a path; the key-hashing
-	// verifier does not accept the identical bytes used as a raw key.
+	// 8. CV-PATH-1: the path-native verifier accepts the vector key as
+	//    a path; the key-hashing verifier does not accept the identical
+	//    bytes used as a raw key.
 	if id == "CV-PATH-1" && vec.InclusionProof != nil {
 		p := vec.InclusionProof
 		key := mustHash(t, p.Key)
@@ -456,7 +462,8 @@ func checkRootVector(t *testing.T, vec smtVector) {
 	}
 }
 
-// checkInvalidProofs: every listed byte string is rejected at its stage.
+// checkInvalidProofs: every listed byte string is rejected at its
+// stage.
 func checkInvalidProofs(t *testing.T, vec smtVector) {
 	for _, ip := range vec.InvalidProofs {
 		proof := mustDecodeHex(t, ip.Serialized)
@@ -493,7 +500,8 @@ func checkInvalidProofs(t *testing.T, vec smtVector) {
 	}
 }
 
-// checkAppliesTo: the exported path-native API reproduces every listed expected_root.
+// checkAppliesTo: the exported path-native API reproduces every listed
+// expected_root.
 func checkAppliesTo(t *testing.T, vec smtVector, byID map[string]smtVector) {
 	for _, id := range vec.AppliesTo {
 		target, ok := byID[id]
@@ -518,9 +526,10 @@ func checkAppliesTo(t *testing.T, vec smtVector, byID map[string]smtVector) {
 	}
 }
 
-// checkDiffSteps: incremental application equals full recompute at every step, for a sequence
-// that batches multiple entries per StateDiff and mixes an EMPTY delete with a present-empty
-// write within one diff.
+// checkDiffSteps: incremental application equals full recompute at
+// every step, for a sequence that batches multiple entries per
+// StateDiff and mixes an EMPTY delete with a present-empty write within
+// one diff.
 func checkDiffSteps(t *testing.T, vec smtVector) {
 	acc := map[string]string{}
 	ct := NewCompactTree()
@@ -541,7 +550,8 @@ func checkDiffSteps(t *testing.T, vec smtVector) {
 		if got := rootOfLeaves(stateToLeaves(t, acc)); got != wantRoot {
 			t.Errorf("%s step %d: incremental root = %x, want %x", vec.ID, i, got, wantRoot)
 		}
-		// The vector's own declared per-step state must give the same root.
+		// The vector's own declared per-step state must give the same
+		// root.
 		if got := rootOfLeaves(stateToLeaves(t, step.ResultingState)); got != wantRoot {
 			t.Errorf("%s step %d: declared resulting_state root = %x, want incremental_root %x",
 				vec.ID, i, got, wantRoot)
@@ -549,8 +559,9 @@ func checkDiffSteps(t *testing.T, vec smtVector) {
 	}
 }
 
-// checkStateless: each witness verifies against the pre-state root and is the canonical proof;
-// applying the statediff gives the post-state root.
+// checkStateless: each witness verifies against the pre-state root and
+// is the canonical proof; applying the statediff gives the post-state
+// root.
 func checkStateless(t *testing.T, vec smtVector, all []smtVector) {
 	pre := mustHash(t, vec.PreStateRoot)
 

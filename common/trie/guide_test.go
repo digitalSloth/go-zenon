@@ -76,7 +76,8 @@ func TestGuideWorkedExample(t *testing.T) {
 	}
 
 	// 4. ABSENCE — prove a never-written key is absent. Sparse trees give this for free; the
-	//    proof walks to another key's leaf (or the empty root) and reconstructs the same signed root.
+	//    proof walks to another key's leaf (or the empty root) and
+	//    reconstructs the same signed root.
 	absentKey := accountKey(0x04, 0x99, 0x99)
 	missingVal, absenceProof, err := tree.Prove(id, absentKey)
 	if err != nil {

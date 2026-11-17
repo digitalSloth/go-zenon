@@ -111,7 +111,8 @@ func TestProofRejectsUnknownKind(t *testing.T) {
 	}
 }
 
-// TestDecodeProofLengths pins the decoder's length rules at the boundaries.
+// TestDecodeProofLengths pins the decoder's length rules at the
+// boundaries.
 func TestDecodeProofLengths(t *testing.T) {
 	kind2 := func(levels int, tail int) []byte {
 		b := make([]byte, proofHeaderBytes+levels*types.HashSize+tail)
@@ -170,7 +171,8 @@ func TestProofWrongKeyRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Same proof, different key: the leaf hash binds the path, so the root does not match.
+	// Same proof, different key: the leaf hash binds the path, so the
+	// root does not match.
 	if ok, err := VerifyProof(root, accountKey(0x03, 0x02), []byte("v"), proof); ok || err != nil {
 		t.Fatalf("expected (false, nil), got (%v, %v)", ok, err)
 	}

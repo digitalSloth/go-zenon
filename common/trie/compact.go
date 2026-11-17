@@ -5,16 +5,19 @@ import "github.com/zenon-network/go-zenon/common/types"
 // CompactTree is an in-memory compact binary sparse Merkle tree.
 //
 // It materialises only two kinds of nodes:
-//   - cLeaf — a populated leaf (path, value, hash).
-//   - cInternal — a true branch: exactly two non-empty children, stored at the level where
-//     the left/right split first occurs, with its hash.
+//   - cLeaf: a populated leaf (path, value, hash).
+//   - cInternal: a true branch with exactly two non-empty children,
+//     stored at the level where the left/right split first occurs,
+//     with its hash.
 //
-// Every node caches its hash, so Root reads one field. The resulting root is byte-identical to
-// rootOfLeaves / oracleRoot for every sequence of inserts and deletes.
+// Every node caches its hash, so Root reads one field. The resulting
+// root is byte-identical to rootOfLeaves / oracleRoot for every
+// sequence of inserts and deletes.
 //
-// Nodes are persistent: Insert and Delete build new nodes along the changed path and never write
-// a field of an existing node. A copy of the CompactTree struct is therefore a snapshot that
-// later Insert and Delete calls on either copy never change.
+// Nodes are persistent: Insert and Delete build new nodes along the
+// changed path and never write a field of an existing node. A copy of
+// the CompactTree struct is therefore a snapshot that later Insert and
+// Delete calls on either copy never change.
 //
 // CompactTree is the path-native incremental tree. No entry point hashes its path, and a
 // zero-length value is a present-empty leaf, never a deletion. It is in-memory only: no disk, no
@@ -41,10 +44,13 @@ func (*cLeaf) compactNode() {}
 // cInternal is a true-branch internal node. Both children are non-empty (the compact invariant).
 //
 // Fields:
-//   - level: the bit index the branch splits on (MSB-first, 0 = root level).
+//   - level: the bit index the branch splits on (MSB-first, 0 = root
+//     level).
 //   - left/right: child nodes (cLeaf or cInternal), never nil.
-//   - repPath: the path of a leaf below this node (the left-most leaf by convention). Used only
-//     to route an insert or delete past the shared prefix above `level`.
+//   - repPath: the path of a leaf below this node (the left-most leaf
+//     by convention). Used only
+//     to route an insert or delete past the shared prefix above
+//     `level`.
 //   - hash: InternalHash(level, hashOf(left), hashOf(right)).
 type cInternal struct {
 	level   int
@@ -56,7 +62,8 @@ type cInternal struct {
 
 func (*cInternal) compactNode() {}
 
-// hashOf returns the hash of a compact subtree; nil (empty) is emptyHash.
+// hashOf returns the hash of a compact subtree; nil (empty) is
+// emptyHash.
 func hashOf(n cNode) types.Hash {
 	switch v := n.(type) {
 	case *cLeaf:
@@ -90,7 +97,8 @@ func repPathOf(n cNode) types.Hash {
 }
 
 // divergeLevel returns the first bit position >= startLevel where path a and path b differ.
-// Callers guarantee that a != b, so this always finds a divergence before pathBits.
+// Callers guarantee that a != b, so this always finds a divergence
+// before pathBits.
 func divergeLevel(a, b types.Hash, startLevel int) int {
 	for lvl := startLevel; lvl < pathBits; lvl++ {
 		if pathBit(a, lvl) != pathBit(b, lvl) {
@@ -113,8 +121,9 @@ func divergeLevelBefore(a, b types.Hash, startLevel, limit int) int {
 	return limit
 }
 
-// insertNode inserts nl into compact subtree n and returns the new subtree. `start` is the first
-// bit not yet known to agree with the subtree: 0 at the root, M+1 below a node at level M.
+// insertNode inserts nl into compact subtree n and returns the new
+// subtree. `start` is the first bit not yet known to agree with the
+// subtree: 0 at the root, M+1 below a node at level M.
 func insertNode(n cNode, start int, nl *cLeaf) cNode {
 	switch node := n.(type) {
 	case nil:
@@ -127,7 +136,8 @@ func insertNode(n cNode, start int, nl *cLeaf) cNode {
 	case *cInternal:
 		M := node.level
 		if d := divergeLevelBefore(node.repPath, nl.path, start, M); d < M {
-			// nl leaves the prefix this subtree shares: split above the node.
+			// nl leaves the prefix this subtree shares: split above the
+			// node.
 			return makeBranch(node, nl, d)
 		}
 		if pathBit(nl.path, M) == 0 {
@@ -138,8 +148,8 @@ func insertNode(n cNode, start int, nl *cLeaf) cNode {
 	panic("trie: unknown node type in insertNode")
 }
 
-// makeBranch creates a cInternal at level d over nodes a and b, which diverge at bit d, ordered
-// by bit d of a's path.
+// makeBranch creates a cInternal at level d over nodes a and b, which
+// diverge at bit d, ordered by bit d of a's path.
 func makeBranch(a, b cNode, d int) cNode {
 	if pathBit(repPathOf(a), d) == 0 {
 		return newInternal(d, a, b)
@@ -147,9 +157,10 @@ func makeBranch(a, b cNode, d int) cNode {
 	return newInternal(d, b, a)
 }
 
-// deleteNode removes the leaf with `path` from compact subtree n and returns the new subtree.
-// `start` is as for insertNode. A subtree that does not hold `path` is returned unchanged; when a
-// child empties, the surviving sibling takes its parent's place.
+// deleteNode removes the leaf with `path` from compact subtree n and
+// returns the new subtree. `start` is as for insertNode. A subtree that
+// does not hold `path` is returned unchanged; when a child empties, the
+// surviving sibling takes its parent's place.
 func deleteNode(n cNode, start int, path types.Hash) cNode {
 	switch node := n.(type) {
 	case nil:
@@ -192,8 +203,8 @@ func NewCompactTree() *CompactTree {
 }
 
 // Insert inserts or replaces the leaf at path with the given value.
-// path is the position itself and is never hashed; value is the raw value and is copied. A
-// zero-length value stores a present-empty leaf.
+// path is the position itself and is never hashed; value is the raw
+// value and is copied. A zero-length value stores a present-empty leaf.
 func (t *CompactTree) Insert(path Path, value []byte) {
 	v := make([]byte, len(value))
 	copy(v, value)
@@ -213,14 +224,19 @@ func (t *CompactTree) Root() types.Hash {
 
 // ProveByPath returns presence, the value if present and the canonical proof bytes for path.
 // Its output is byte-identical to the package-level ProveByPath over the tree's current leaf
-// set. The returned value aliases the stored slice.
+// set. The returned value is a copy, so writing into it leaves the
+// tree and its cached hashes unchanged.
 func (t *CompactTree) ProveByPath(path Path) (present bool, value []byte, proof []byte) {
 	present, value, w := proveCompact(t.root, types.Hash(path))
+	if value != nil {
+		value = append(make([]byte, 0, len(value)), value...)
+	}
 	return present, value, encodeProof(&w)
 }
 
-// proveCompact walks the compact tree towards target, recording the untaken child's hash at
-// each node on the way, and ends at a leaf or on the empty tree.
+// proveCompact walks the compact tree towards target, recording the
+// untaken child's hash at each node on the way, and ends at a leaf or
+// on the empty tree.
 func proveCompact(root cNode, target types.Hash) (present bool, value []byte, w walkProof) {
 	n := root
 	for {
