@@ -570,3 +570,21 @@ func TestAcceptBatch_RoundRobin_ClearingAMarkChangesRotation(t *testing.T) {
 		t.Fatalf("rotation changed height %d (%v) want %d", got, err, at)
 	}
 }
+
+func TestAcceptBatch_RoundRobin_ClearingALapsedMarkKeepsRotation(t *testing.T) {
+	setGrace(t, rrAdmit0+1000)
+	storage := proposerStorage(t, definition.ProposerPolicyRoundRobin, true)
+	admitAt(t, storage, rrAdmit0, 1)
+	at := rrAdmit0 + rrDelay
+	marked := memberNamed(t, storage, "pillar-a")
+	marked.TimedOut, marked.TimedOutEpoch = true, feeEpochOf(at)-2
+	common.FailIfErr(t, marked.Save(storage))
+
+	common.FailIfErr(t, submitAs(t, storage, at, marked, batchSpec{domain: batchDomain, first: 0, last: 0}))
+	if memberNamed(t, storage, "pillar-a").TimedOut {
+		t.Fatal("the lapsed mark was not cleared")
+	}
+	if got, err := definition.GetRotationChangedHeight(storage); err != nil || got != 0 {
+		t.Fatalf("clearing a lapsed mark set the rotation height to %d (%v)", got, err)
+	}
+}

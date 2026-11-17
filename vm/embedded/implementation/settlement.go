@@ -1141,7 +1141,8 @@ func (p *SettlementRegisterExecutorMethod) ValidateSendBlock(block *nom.AccountB
 
 // ReceiveBlock registers or replaces the executor address of the pillar
 // whose producer address sends the call. The pillar keeps its
-// timed-out mark.
+// timed-out mark. Only a call that adds a member records a rotation
+// change: members are ordered by pillar name, not by executor address.
 func (p *SettlementRegisterExecutorMethod) ReceiveBlock(context vm_context.AccountVmContext, sendBlock *nom.AccountBlock) ([]*nom.AccountBlock, error) {
 	if err := p.ValidateSendBlock(sendBlock); err != nil {
 		return nil, err
@@ -1179,7 +1180,8 @@ func (p *SettlementRegisterExecutorMethod) ReceiveBlock(context vm_context.Accou
 			return nil, constants.ErrForbiddenParam
 		}
 	}
-	if member == nil {
+	isNew := member == nil
+	if isNew {
 		member = new(definition.ExecutorSetMember)
 	}
 
@@ -1192,7 +1194,9 @@ func (p *SettlementRegisterExecutorMethod) ReceiveBlock(context vm_context.Accou
 	member.RegistrationHeight = frontier.Height
 	member.Status = definition.ExecutorStatusActive
 	common.DealWithErr(member.Save(context.Storage()))
-	common.DealWithErr(definition.SetRotationChangedHeight(context.Storage(), frontier.Height))
+	if isNew {
+		common.DealWithErr(definition.SetRotationChangedHeight(context.Storage(), frontier.Height))
+	}
 	return nil, nil
 }
 
@@ -1813,7 +1817,7 @@ func acceptBatch(storage db.DB, height uint64, activePillars []*definition.Pilla
 	if err := record.Save(storage); err != nil {
 		return err
 	}
-	if toMark != nil || submitter.TimedOut {
+	if toMark != nil || submitter.IsTimedOut(feeEpochOf(height)) {
 		if err := definition.SetRotationChangedHeight(storage, height); err != nil {
 			return err
 		}

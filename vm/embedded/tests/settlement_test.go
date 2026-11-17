@@ -875,14 +875,27 @@ func TestSettlement_RegisterExecutor_ProducerRegistersAndReplaces(t *testing.T) 
 		t.Fatalf("expected one active unmarked member for pillar 1, got %+v", set)
 	}
 
+	rotationHeight := func() uint64 {
+		changed, err := definition.GetRotationChangedHeight(settlementStorage(t, z))
+		common.FailIfErr(t, err)
+		return changed
+	}
+	firstHeight := set[0].RegistrationHeight
+	if rotationHeight() != firstHeight {
+		t.Fatalf("a new member left the rotation height at %d want %d", rotationHeight(), firstHeight)
+	}
+	settlementCall(t, z, registerExecutorStep(g.Pillar1.Address, g.User1.Address), nil)
+	if got := rotationHeight(); got != firstHeight {
+		t.Fatalf("an unchanged re-registration moved the rotation height to %d want %d", got, firstHeight)
+	}
 	settlementCall(t, z, registerExecutorStep(g.Pillar1.Address, g.User2.Address), nil)
 	set, err = definition.GetExecutorSet(settlementStorage(t, z))
 	common.FailIfErr(t, err)
 	if len(set) != 1 || set[0].ExecutorAddress != g.User2.Address {
 		t.Fatalf("expected one member with the new address, got %+v", set)
 	}
-	if changed, err := definition.GetRotationChangedHeight(settlementStorage(t, z)); err != nil || changed != set[0].RegistrationHeight {
-		t.Fatalf("rotation changed height %d (%v) want %d", changed, err, set[0].RegistrationHeight)
+	if changed, err := definition.GetRotationChangedHeight(settlementStorage(t, z)); err != nil || changed != firstHeight {
+		t.Fatalf("an address change moved the rotation height to %d (%v) want %d", changed, err, firstHeight)
 	}
 
 	settlementCall(t, z, registerExecutorStep(g.Pillar2.Address, g.User2.Address), constants.ErrForbiddenParam)
@@ -891,6 +904,9 @@ func TestSettlement_RegisterExecutor_ProducerRegistersAndReplaces(t *testing.T) 
 	common.FailIfErr(t, err)
 	if len(set) != 2 {
 		t.Fatalf("expected two members, got %+v", set)
+	}
+	if got := rotationHeight(); got <= firstHeight {
+		t.Fatalf("a new member left the rotation height at %d", got)
 	}
 }
 
