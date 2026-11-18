@@ -11,6 +11,7 @@ import (
 	g "github.com/zenon-network/go-zenon/chain/genesis/mock"
 	"github.com/zenon-network/go-zenon/chain/nom"
 	"github.com/zenon-network/go-zenon/common"
+	"github.com/zenon-network/go-zenon/common/trie"
 	"github.com/zenon-network/go-zenon/common/types"
 	"github.com/zenon-network/go-zenon/protocol"
 	"github.com/zenon-network/go-zenon/verifier"
@@ -540,4 +541,30 @@ func TestInsertChain_DoesNotWriteToCallerAccountBlocks(t *testing.T) {
 	if committed == nil || !committed.EqualBytes(f.receive.Block) {
 		t.Fatal("committed block does not match the canonical bytes")
 	}
+}
+
+func TestInsertChain_TreeFailureRollsCacheBack(t *testing.T) {
+	f := newRestoreFixture(t)
+	defer f.z.StopPanic()
+
+	// The fixture rolls back the chain and the state tree; the cache follows here.
+	insert := f.z.Chain().AcquireInsert("test cache rollback")
+	common.FailIfErr(t, f.z.Chain().RollbackCacheTo(insert, f.previous))
+	insert.Unlock()
+	common.Expect(t, f.z.Chain().GetFrontierCacheStore().Identifier(), f.previous)
+
+	wrapper := &treeFailingChain{Chain: f.z.Chain(), failTree: injectedTreeFailure()}
+	bridge := protocol.NewChainBridge(wrapper, f.z.Consensus(), f.z.Verifier(), f.supervisor)
+	_, err := bridge.InsertChain([]*nom.DetailedMomentum{f.detailed})
+	if !errors.Is(err, trie.ErrCorrupt) {
+		t.Fatalf("InsertChain = %v, want an error wrapping trie.ErrCorrupt", err)
+	}
+	common.Expect(t, wrapper.cacheUpdates, 1)
+	common.Expect(t, f.z.Chain().GetFrontierCacheStore().Identifier(), f.previous)
+	common.Expect(t, f.z.Chain().GetFrontierMomentumStore().Identifier(), f.previous)
+
+	_, err = f.bridge.InsertChain([]*nom.DetailedMomentum{f.detailed})
+	common.FailIfErr(t, err)
+	common.Expect(t, f.z.Chain().GetFrontierCacheStore().Identifier(), f.detailed.Momentum.Identifier())
+	common.Expect(t, f.z.Chain().GetFrontierMomentumStore().Identifier(), f.detailed.Momentum.Identifier())
 }

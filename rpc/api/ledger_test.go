@@ -31,7 +31,7 @@ func (c *stubChainWithMomentumStore) GetFrontierMomentumStore() store.Momentum {
 	return c.store
 }
 
-func TestStateRootIdentifierAtHeightRejectsPreActivation(t *testing.T) {
+func TestStateRootMomentumAtHeightRejectsPreActivation(t *testing.T) {
 	momentum := &nom.Momentum{Height: 10, Version: nom.DynamicPlasmaMomentumVersion}
 	l := &LedgerApi{
 		chain: &stubChainWithMomentumStore{
@@ -39,12 +39,12 @@ func TestStateRootIdentifierAtHeightRejectsPreActivation(t *testing.T) {
 		},
 	}
 
-	if _, err := l.stateRootIdentifierAtHeight(10); err != ErrStateRootNotActivated {
-		t.Fatalf("stateRootIdentifierAtHeight(pre-activation) = %v, want ErrStateRootNotActivated", err)
+	if _, err := l.stateRootMomentumAtHeight(10); err != ErrStateRootNotActivated {
+		t.Fatalf("stateRootMomentumAtHeight(pre-activation) = %v, want ErrStateRootNotActivated", err)
 	}
 }
 
-func TestStateRootIdentifierAtHeightAcceptsActive(t *testing.T) {
+func TestStateRootMomentumAtHeightAcceptsActive(t *testing.T) {
 	momentum := &nom.Momentum{Height: 10, Version: nom.StateRootMomentumVersion, Hash: types.NewHash([]byte("h"))}
 	l := &LedgerApi{
 		chain: &stubChainWithMomentumStore{
@@ -52,20 +52,20 @@ func TestStateRootIdentifierAtHeightAcceptsActive(t *testing.T) {
 		},
 	}
 
-	got, err := l.stateRootIdentifierAtHeight(10)
+	got, err := l.stateRootMomentumAtHeight(10)
 	if err != nil {
-		t.Fatalf("stateRootIdentifierAtHeight(active) unexpected error %v", err)
+		t.Fatalf("stateRootMomentumAtHeight(active) unexpected error %v", err)
 	}
-	if got != momentum.Identifier() {
-		t.Fatalf("stateRootIdentifierAtHeight(active) = %v, want %v", got, momentum.Identifier())
+	if got != momentum {
+		t.Fatalf("stateRootMomentumAtHeight(active) = %v, want %v", got, momentum)
 	}
 }
 
-func TestStateRootIdentifierAtHeightRejectsZeroHeight(t *testing.T) {
+func TestStateRootMomentumAtHeightRejectsZeroHeight(t *testing.T) {
 	l := &LedgerApi{chain: &stubChainWithMomentumStore{}}
 
-	if _, err := l.stateRootIdentifierAtHeight(0); err != ErrHeightParamIsZero {
-		t.Fatalf("stateRootIdentifierAtHeight(0) = %v, want ErrHeightParamIsZero", err)
+	if _, err := l.stateRootMomentumAtHeight(0); err != ErrHeightParamIsZero {
+		t.Fatalf("stateRootMomentumAtHeight(0) = %v, want ErrHeightParamIsZero", err)
 	}
 }
 

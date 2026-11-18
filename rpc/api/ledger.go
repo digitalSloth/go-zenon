@@ -15,6 +15,7 @@ import (
 	"github.com/zenon-network/go-zenon/chain/nom"
 	"github.com/zenon-network/go-zenon/chain/store"
 	"github.com/zenon-network/go-zenon/common"
+	"github.com/zenon-network/go-zenon/common/trie"
 	"github.com/zenon-network/go-zenon/common/types"
 	"github.com/zenon-network/go-zenon/vm"
 	"github.com/zenon-network/go-zenon/zenon"
@@ -536,65 +537,73 @@ func (l *LedgerApi) GetMomentumByHash(hash types.Hash) (*Momentum, error) {
 }
 
 // StateProof is the response of GetProof: the value at the key (nil if absent), the
-// compressed-sparse proof, and the state root the proof reconstructs to (which a caller
-// cross-checks against the momentum header's StateRoot). value/proof are base64 in JSON.
+// compressed-sparse proof, and the state root the proof reconstructs to. Root is the momentum
+// header's StateRoot: the node returns a proof only after it verifies against that root.
+// value/proof are base64 in JSON.
 type StateProof struct {
 	Value []byte     `json:"value"`
 	Proof []byte     `json:"proof"`
 	Root  types.Hash `json:"root"`
 }
 
-// stateRootIdentifierAtHeight resolves a height to its momentum identifier and rejects heights
-// before StateRootSpork's activation: before activation the momentum header carries an empty
+// stateRootMomentumAtHeight resolves a height to its momentum and rejects heights before
+// StateRootSpork's activation: before activation the momentum header carries an empty
 // StateRoot, so the live tree root at that height is not consensus-authenticated. A
 // momentum's version is exactly nom.StateRootMomentumVersion iff StateRootSpork was active at
 // that height (enforced by the verifier's version rule).
-func (l *LedgerApi) stateRootIdentifierAtHeight(height uint64) (types.HashHeight, error) {
+func (l *LedgerApi) stateRootMomentumAtHeight(height uint64) (*nom.Momentum, error) {
 	if height == 0 {
-		return types.HashHeight{}, ErrHeightParamIsZero
+		return nil, ErrHeightParamIsZero
 	}
 	momentum, err := l.chain.GetFrontierMomentumStore().GetMomentumByHeight(height)
 	if err != nil {
-		return types.HashHeight{}, err
+		return nil, err
 	}
 	if momentum == nil {
-		return types.HashHeight{}, errors.Errorf("no momentum at height %d", height)
+		return nil, errors.Errorf("no momentum at height %d", height)
 	}
 	if momentum.Version < nom.StateRootMomentumVersion {
-		return types.HashHeight{}, ErrStateRootNotActivated
+		return nil, ErrStateRootNotActivated
 	}
-	return momentum.Identifier(), nil
+	return momentum, nil
 }
 
 // GetStateRoot returns the Merkleized state root at the given momentum height. It errors with a
 // not-retained ("no such version") error for heights pruned below a non-archive node's horizon.
 func (l *LedgerApi) GetStateRoot(height uint64) (types.Hash, error) {
 	defer common.RecoverStack()
-	identifier, err := l.stateRootIdentifierAtHeight(height)
+	momentum, err := l.stateRootMomentumAtHeight(height)
 	if err != nil {
 		return types.Hash{}, err
 	}
-	return l.chain.StateRoot(identifier)
+	return l.chain.StateRoot(momentum.Identifier())
 }
 
 // GetProof returns a proof that `key` maps to a value (or is absent) in the state at `height`,
-// plus the root it reconstructs to. The proof verifies with the standalone trie.VerifyProof /
-// trie.VerifyAbsence against the momentum header's StateRoot — no node trust required.
+// plus the momentum header's StateRoot it reconstructs to. The node refuses a proof that does
+// not verify against that root with ErrStateProofMismatch; a reorg during the call yields the
+// same error, and a retry answers. The proof verifies with the standalone trie.VerifyProof /
+// trie.VerifyAbsence against the header's StateRoot, so a client needs no node trust.
 func (l *LedgerApi) GetProof(height uint64, key []byte) (*StateProof, error) {
 	defer common.RecoverStack()
-	identifier, err := l.stateRootIdentifierAtHeight(height)
+	momentum, err := l.stateRootMomentumAtHeight(height)
 	if err != nil {
 		return nil, err
 	}
-	value, proof, err := l.chain.GetProof(identifier, key)
+	value, proof, err := l.chain.GetProof(momentum.Identifier(), key)
 	if err != nil {
 		return nil, err
 	}
-	root, err := l.chain.StateRoot(identifier)
-	if err != nil {
-		return nil, err
+	var ok bool
+	if value != nil {
+		ok, err = trie.VerifyProof(momentum.StateRoot, key, value, proof)
+	} else {
+		ok, err = trie.VerifyAbsence(momentum.StateRoot, key, proof)
 	}
-	return &StateProof{Value: value, Proof: proof, Root: root}, nil
+	if err != nil || !ok {
+		return nil, ErrStateProofMismatch
+	}
+	return &StateProof{Value: value, Proof: proof, Root: momentum.StateRoot}, nil
 }
 
 // GetMomentumsByHeight returns up to count momentums starting at the

@@ -59,4 +59,8 @@ var (
 	// LedgerApi.GetProof for a height before StateRootSpork was enforced,
 	// where the momentum header carries no state root.
 	ErrStateRootNotActivated = common.NewErrorWCode(-32000, "state root not available before its activation height")
+	// ErrStateProofMismatch is returned by LedgerApi.GetProof when the
+	// proof read from the state tree does not verify against the
+	// StateRoot in the momentum header at that height.
+	ErrStateProofMismatch = common.NewErrorWCode(-32000, "state tree does not match the momentum header at this height")
 )

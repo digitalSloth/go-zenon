@@ -33,6 +33,17 @@ import (
 	"github.com/zenon-network/go-zenon/protocol/fetcher"
 )
 
+// checkUnhashedFields refuses a momentum that sets a header field its
+// version leaves out of the momentum hash: such a field would travel
+// with the momentum without being covered by its hash.
+func checkUnhashedFields(m *nom.Momentum) error {
+	if m.Version < nom.DynamicPlasmaMomentumVersion && (m.NextFusionPrice != 0 || m.NextWorkPrice != 0) ||
+		m.Version < nom.StateRootMomentumVersion && !m.StateRoot.IsZero() {
+		return fmt.Errorf("momentum %v sets a field outside the momentum hash for version %d", m.Hash, m.Version)
+	}
+	return nil
+}
+
 func errResp(code errCode, format string, v ...interface{}) error {
 	return fmt.Errorf("%v - %v", code, fmt.Sprintf(format, v...))
 }
@@ -632,6 +643,9 @@ func (pm *ProtocolManager) handleMsg(p *peer) error {
 			if block == nil || block.Momentum == nil {
 				return errResp(ErrDecode, "%v: incomplete momentum at index %d", msg, i)
 			}
+			if err := checkUnhashedFields(block.Momentum); err != nil {
+				return errResp(ErrDecode, "%v: momentum at index %d: %v", msg, i, err)
+			}
 			block.Momentum.EnsureCache()
 			hashes[i] = block.Momentum.Hash
 		}
@@ -677,6 +691,9 @@ func (pm *ProtocolManager) handleMsg(p *peer) error {
 		// Decoded from the peer, so do not assume the message is populated.
 		if detailed == nil || detailed.Momentum == nil {
 			return errResp(ErrDecode, "%v: incomplete momentum", msg)
+		}
+		if err := checkUnhashedFields(detailed.Momentum); err != nil {
+			return errResp(ErrDecode, "%v: %v", msg, err)
 		}
 
 		detailed.Momentum.EnsureCache()

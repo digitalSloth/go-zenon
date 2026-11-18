@@ -1062,6 +1062,10 @@ func (c chainBridge) insertMomentum(insert sync.Locker, detailed *nom.DetailedMo
 	}
 	if err := c.chain.UpdateStateTree(insert, detailed, transaction.Changes); err != nil {
 		log.Error("error while inserting state tree", "reason", err, "momentum-identifier", detailed.Momentum.Identifier())
+		if rollbackErr := c.chain.RollbackCacheTo(insert, detailed.Momentum.Previous()); rollbackErr != nil {
+			log.Crit("cache rollback failed after failed state-tree update, can't continue", "reason", rollbackErr, "cause", err, "momentum-identifier", detailed.Momentum.Identifier())
+			os.Exit(2)
+		}
 		return err
 	}
 	if err := c.chain.AddMomentumTransaction(insert, transaction); err != nil {

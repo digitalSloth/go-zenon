@@ -147,8 +147,8 @@ type StateTree interface {
 	StateRoot(identifier types.HashHeight) (types.Hash, error)
 	ComputeStateRoot(previous types.HashHeight, changes db.Patch) (types.Hash, error)
 	GetProof(identifier types.HashHeight, key []byte) (value []byte, proof []byte, err error)
-	// StateTreeReady reports whether the tree's build has reached the chain frontier. Before it
-	// flips true, the producer does not stamp v3 and the verifier fails closed on any v3
+	// StateTreeReady reports whether the tree has latched: it is at the chain frontier and, for
+	// the node's own tree, the state-root spork is active there. Before it flips true, the producer does not stamp v3 and the verifier fails closed on any v3
 	// momentum it cannot recompute — that rejection is the enforcement, not an absence of it.
 	StateTreeReady() bool
 }

@@ -1,11 +1,15 @@
 package protocol
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/rlp"
 
 	"github.com/zenon-network/go-zenon/chain/nom"
+	"github.com/zenon-network/go-zenon/common/types"
+	"github.com/zenon-network/go-zenon/p2p"
 )
 
 // The BlocksMsg and NewBlockMsg handlers dereference the decoded value and its
@@ -112,6 +116,81 @@ func TestDecodeDetailedMomentum_ValidRoundTrip(t *testing.T) {
 		}
 		if element.Momentum.Height != original[i].Momentum.Height {
 			t.Fatalf("index %d: height %d, want %d", i, element.Momentum.Height, original[i].Momentum.Height)
+		}
+	}
+}
+
+var unhashedFieldMomentums = []struct {
+	name     string
+	momentum nom.Momentum
+}{
+	{"v1 next fusion price", nom.Momentum{Version: 1, Height: 5, NextFusionPrice: 1}},
+	{"v1 next work price", nom.Momentum{Version: 1, Height: 5, NextWorkPrice: 1}},
+	{"v1 state root", nom.Momentum{Version: 1, Height: 5, StateRoot: types.NewHash([]byte("root"))}},
+	{"v2 state root", nom.Momentum{Version: 2, Height: 5, StateRoot: types.NewHash([]byte("root"))}},
+}
+
+func TestCheckUnhashedFields(t *testing.T) {
+	for _, test := range unhashedFieldMomentums {
+		m := test.momentum
+		if err := checkUnhashedFields(&m); err == nil {
+			t.Errorf("%s: want an error", test.name)
+		}
+	}
+	root := types.NewHash([]byte("root"))
+	accepted := []struct {
+		name     string
+		momentum nom.Momentum
+	}{
+		{"v1 with every field zero", nom.Momentum{Version: 1}},
+		{"v2 with both prices", nom.Momentum{Version: 2, NextFusionPrice: 1, NextWorkPrice: 2}},
+		{"v3 with prices and state root", nom.Momentum{Version: 3, NextFusionPrice: 1, NextWorkPrice: 2, StateRoot: root}},
+	}
+	for _, test := range accepted {
+		m := test.momentum
+		if err := checkUnhashedFields(&m); err != nil {
+			t.Errorf("%s: unexpected error %v", test.name, err)
+		}
+	}
+}
+
+// handleOne sends one message to a bare ProtocolManager and returns what handleMsg returned,
+// reporting a panic as an error.
+func handleOne(t *testing.T, code uint64, payload interface{}) (err error) {
+	t.Helper()
+	app, net := p2p.MsgPipe()
+	defer app.Close()
+	pm := &ProtocolManager{}
+	p := &peer{rw: net, id: "unhashed-fields"}
+	sendErr := make(chan error, 1)
+	go func() { sendErr <- p2p.Send(app, code, payload) }()
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("handleMsg panicked: %v", r)
+		}
+		<-sendErr
+	}()
+	return pm.handleMsg(p)
+}
+
+func TestHandleMsg_RejectsUnhashedHeaderFields(t *testing.T) {
+	for _, test := range unhashedFieldMomentums {
+		m := test.momentum
+		m.Hash = m.ComputeHash()
+		for _, delivery := range []struct {
+			name    string
+			code    uint64
+			payload interface{}
+		}{
+			{"NewBlockMsg", NewBlockMsg, &nom.DetailedMomentum{Momentum: &m}},
+			{"BlocksMsg", BlocksMsg, []*nom.DetailedMomentum{{Momentum: &m}}},
+		} {
+			t.Run(test.name+" "+delivery.name, func(t *testing.T) {
+				err := handleOne(t, delivery.code, delivery.payload)
+				if err == nil || !strings.Contains(err.Error(), "outside the momentum hash") {
+					t.Fatalf("handleMsg = %v, want an error containing %q", err, "outside the momentum hash")
+				}
+			})
 		}
 	}
 }
