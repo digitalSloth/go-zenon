@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/inconshreveable/log15"
 	"github.com/pkg/errors"
@@ -367,5 +368,105 @@ func TestStateTree_BuildStoppedMessageRestartLine(t *testing.T) {
 		if !strings.Contains(out.String(), "The background state-tree build stopped") {
 			t.Fatalf("%s: output %q lacks the stop line", tc.name, out.String())
 		}
+	}
+}
+
+// TestStateTree_InitSkipsTreeWorkBeforeSpork asserts that Init leaves every tree check to the
+// background build while the state-root spork is inactive: a tree whose frontier is not on the
+// chain neither fails Init nor latches. Once the spork is active, Init runs the check and
+// reports the foreign tree.
+func TestStateTree_InitSkipsTreeWorkBeforeSpork(t *testing.T) {
+	tree, ids := buildDirectTreeToHeight(t, 3)
+	defer tree.stop()
+	tree.awaitSpork = true
+
+	foreign := types.HashHeight{Hash: types.NewHash([]byte("another chain")), Height: ids[3].Height}
+	store := &sporkMomentumStore{frontier: foreign}
+	manager := fixedFrontierManager{frontier: foreign}
+
+	common.FailIfErr(t, tree.Init(manager, store))
+	if tree.StateTreeReady() {
+		t.Fatalf("tree latched before the state-root spork was active")
+	}
+	if tree.buildErr != nil {
+		t.Fatalf("Init checked the tree before the spork was active: %v", tree.buildErr)
+	}
+
+	store.active = true
+	if err := tree.Init(manager, store); !errors.Is(err, errStateTreeIncorrect) {
+		t.Fatalf("Init with the spork active = %v, want errStateTreeIncorrect", err)
+	}
+	if tree.StateTreeReady() {
+		t.Fatalf("a foreign tree latched")
+	}
+}
+
+// slowMomentumStore delays every momentum read so a build batch outlasts its time budget.
+type slowMomentumStore struct {
+	*sporkMomentumStore
+	delay time.Duration
+}
+
+func (s *slowMomentumStore) GetMomentumByHeight(height uint64) (*nom.Momentum, error) {
+	time.Sleep(s.delay)
+	return s.sporkMomentumStore.GetMomentumByHeight(height)
+}
+
+// TestStateTree_ActivationCatchUpWarnsWhenBudgetExpires asserts that the activation catch-up
+// stops once its time budget is spent with the tree still behind: the tree stays not ready, the
+// batch keeps the heights it folded, and a Warn line says the background build continues.
+func TestStateTree_ActivationCatchUpWarnsWhenBudgetExpires(t *testing.T) {
+	tree, ids := buildDirectTreeToHeight(t, 3)
+	defer tree.stop()
+	tree.awaitSpork = true
+
+	var warned []string
+	logger := log15.New()
+	logger.SetHandler(log15.FuncHandler(func(r *log15.Record) error {
+		if r.Lvl == log15.LvlWarn {
+			warned = append(warned, r.Msg)
+		}
+		return nil
+	}))
+	tree.log = logger
+
+	const top = 8
+	momentums := map[uint64]*nom.Momentum{3: {Height: 3, Hash: ids[3].Hash}}
+	previous := ids[3]
+	for h := uint64(4); h <= top; h++ {
+		m := detailedMomentumAt(h, previous).Momentum
+		momentums[h] = m
+		previous = m.Identifier()
+	}
+	store := &slowMomentumStore{
+		sporkMomentumStore: &sporkMomentumStore{active: true, frontier: previous, momentums: momentums},
+		delay:              stateTreeBuildBatchBudget / 3,
+	}
+	manager := patchFrontierManager{fixedFrontierManager{frontier: previous}}
+
+	tree.catchUpAtActivation(manager, store)
+
+	if tree.StateTreeReady() {
+		t.Fatalf("tree latched although the budget expired before the frontier")
+	}
+	got := tree.tree.FrontierIdentifier().Height
+	if got <= 3 || got >= top {
+		t.Fatalf("tree frontier height after the budgeted catch-up = %d, want between 4 and %d", got, top-1)
+	}
+	if tree.buildErr != nil {
+		t.Fatalf("budget expiry stopped the build: %v", tree.buildErr)
+	}
+	if len(warned) != 1 || !strings.Contains(warned[0], "the background build continues") {
+		t.Fatalf("warn lines = %q, want one saying the background build continues", warned)
+	}
+
+	// The background build resumes from the persisted frontier and latches.
+	store.delay = 0
+	tree.changes.Lock()
+	defer tree.changes.Unlock()
+	done, err := tree.catchUp(manager, store, tree.bulkBatchSize(), stateTreeBuildTailBatchSize)
+	common.FailIfErr(t, err)
+	if !done || !tree.StateTreeReady() {
+		t.Fatalf("the resumed build did not latch the tree (done = %v)", done)
 	}
 }

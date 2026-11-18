@@ -425,9 +425,25 @@ func TestStateTree_ComputeStateRootRepeatedCallsAgree(t *testing.T) {
 // ComputeStateRoot on a retained version below the new frontier folds the removed momentum's
 // changes to the root the tree recorded for that height.
 func TestStateTree_ComputeStateRootBelowFrontierAfterRollback(t *testing.T) {
-	z, id := newStateChangingChain(t)
+	z, _ := newStateChangingChain(t)
 	defer z.StopPanic()
+	// The senders alternate, so each of these momentums writes a key its neighbour does not and
+	// folding one momentum's changes onto any version other than its parent gives a different
+	// root.
+	senders := []types.Address{g.User1.Address, g.User2.Address}
+	for i := 0; i < 4; i++ {
+		z.InsertSendBlock(&nom.AccountBlock{
+			Address:       senders[i%2],
+			ToAddress:     senders[(i+1)%2],
+			TokenStandard: types.ZnnTokenStandard,
+			Amount:        big.NewInt(g.Zexp),
+		}, nil, mock.SkipVmChanges)
+		z.InsertNewMomentum()
+	}
 	store := z.Chain().GetFrontierMomentumStore()
+	frontier, err := store.GetFrontierMomentum()
+	common.FailIfErr(t, err)
+	id := frontier.Identifier()
 
 	ids := make(map[uint64]types.HashHeight)
 	roots := make(map[uint64]types.Hash)
@@ -440,6 +456,7 @@ func TestStateTree_ComputeStateRootBelowFrontierAfterRollback(t *testing.T) {
 		roots[h] = root
 	}
 	base, target := id.Height-4, id.Height-2
+	removed := id
 
 	insert := z.Chain().AcquireInsert("test rollback below the frontier")
 	captured, err := z.Chain().CaptureBranchAbove(insert, ids[base])
@@ -455,6 +472,9 @@ func TestStateTree_ComputeStateRootBelowFrontierAfterRollback(t *testing.T) {
 	common.FailIfErr(t, z.Chain().TruncateStateTreeTo(insert, ids[target]))
 	insert.Unlock()
 
+	if _, err := z.Chain().StateRoot(removed); err == nil {
+		t.Fatalf("StateRoot(%v) answered for a momentum the rollback removed", removed)
+	}
 	for i, h := range []uint64{base + 1, base + 2} {
 		got, err := z.Chain().ComputeStateRoot(ids[h-1], captured[i].Changes)
 		common.FailIfErr(t, err)
