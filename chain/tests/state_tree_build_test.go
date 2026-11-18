@@ -13,10 +13,11 @@ import (
 	"github.com/zenon-network/go-zenon/zenon/mock"
 )
 
-// TestStateTree_LiveBuildCatchesUpWhileInserting is the production-configuration test: the
-// node's own tree, latched at the frontier through LatchStateTreeAtFrontier, is left behind the
-// chain frontier, the real background build owns it, and the real insert path writes to it
-// concurrently.
+// TestStateTree_LiveBuildCatchesUpWhileInserting is the
+// production-configuration test: the node's own tree, latched at the
+// frontier through LatchStateTreeAtFrontier, is left behind the chain
+// frontier, the real background build owns it, and the real insert path
+// writes to it concurrently.
 func TestStateTree_LiveBuildCatchesUpWhileInserting(t *testing.T) {
 	z, _ := newStateChangingChain(t)
 	defer z.StopPanic()

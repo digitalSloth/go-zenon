@@ -154,8 +154,8 @@ func TestCheckUnhashedFields(t *testing.T) {
 	}
 }
 
-// handleOne sends one message to a bare ProtocolManager and returns what handleMsg returned,
-// reporting a panic as an error.
+// handleOne sends one message to a bare ProtocolManager and returns
+// what handleMsg returned, reporting a panic as an error.
 func handleOne(t *testing.T, code uint64, payload interface{}) (err error) {
 	t.Helper()
 	app, net := p2p.MsgPipe()

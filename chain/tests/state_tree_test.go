@@ -421,15 +421,16 @@ func TestStateTree_ComputeStateRootRepeatedCallsAgree(t *testing.T) {
 	}
 }
 
-// TestStateTree_ComputeStateRootBelowFrontierAfterRollback asserts that after a rollback,
-// ComputeStateRoot on a retained version below the new frontier folds the removed momentum's
-// changes to the root the tree recorded for that height.
+// TestStateTree_ComputeStateRootBelowFrontierAfterRollback asserts that
+// after a rollback, ComputeStateRoot on a retained version below the
+// new frontier folds the removed momentum's changes to the root the
+// tree recorded for that height.
 func TestStateTree_ComputeStateRootBelowFrontierAfterRollback(t *testing.T) {
 	z, _ := newStateChangingChain(t)
 	defer z.StopPanic()
-	// The senders alternate, so each of these momentums writes a key its neighbour does not and
-	// folding one momentum's changes onto any version other than its parent gives a different
-	// root.
+	// The senders alternate, so each of these momentums writes a key
+	// its neighbour does not and folding one momentum's changes onto
+	// any version other than its parent gives a different root.
 	senders := []types.Address{g.User1.Address, g.User2.Address}
 	for i := 0; i < 4; i++ {
 		z.InsertSendBlock(&nom.AccountBlock{

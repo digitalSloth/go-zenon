@@ -46,9 +46,10 @@ func detailedMomentumAt(height uint64, previous types.HashHeight) *nom.DetailedM
 	return &nom.DetailedMomentum{Momentum: m}
 }
 
-// TestStateTree_UpdateStateTreeSkipsWhileNotReady asserts that while the build owns the tree
-// (ready == false), UpdateStateTree is a silent no-op for every height, including the one that
-// builds on the tree frontier.
+// TestStateTree_UpdateStateTreeSkipsWhileNotReady asserts that while
+// the build owns the tree (ready == false), UpdateStateTree is a silent
+// no-op for every height, including the one that builds on the tree
+// frontier.
 func TestStateTree_UpdateStateTreeSkipsWhileNotReady(t *testing.T) {
 	tree, ids := buildDirectTreeToHeight(t, 3)
 	defer tree.stop()
@@ -93,9 +94,9 @@ func TestStateTree_UpdateStateTreeFailsOutOfOrderWhenReady(t *testing.T) {
 	}
 }
 
-// TestStateTree_UpdateStateTreeRejectsMismatchedPrevious asserts that, once ready, a height
-// lining up with frontier+1 but carrying the wrong PreviousHash errors and leaves the frontier
-// unchanged.
+// TestStateTree_UpdateStateTreeRejectsMismatchedPrevious asserts that,
+// once ready, a height lining up with frontier+1 but carrying the wrong
+// PreviousHash errors and leaves the frontier unchanged.
 func TestStateTree_UpdateStateTreeRejectsMismatchedPrevious(t *testing.T) {
 	tree, ids := buildDirectTreeToHeight(t, 3)
 	defer tree.stop()
@@ -154,9 +155,10 @@ func TestStateTree_TruncateStateTreeToFailsAboveFrontierWhenReady(t *testing.T) 
 	}
 }
 
-// writeUndecodableVersion points the tree's version record at height to a root whose node record
-// carries an unknown tag. The keys are the trie's version keyspace ({0x03} || height) and node
-// keyspace ({0x01} || id).
+// writeUndecodableVersion points the tree's version record at height to
+// a root whose node record carries an unknown tag. The keys are the
+// trie's version keyspace ({0x03} || height) and node keyspace ({0x01}
+// || id).
 func writeUndecodableVersion(t *testing.T, tree *stateTree, height uint64) {
 	t.Helper()
 	x := types.NewHash([]byte("undecodable"))
@@ -164,8 +166,9 @@ func writeUndecodableVersion(t *testing.T, tree *stateTree, height uint64) {
 	common.FailIfErr(t, tree.ldb.Put(common.JoinBytes([]byte{0x01}, x.Bytes()), []byte{0xff}, nil))
 }
 
-// TestStateTree_UpdateStateTreeKeepsFoldWhenPruneFails asserts a prune error after a successful
-// fold is not returned: the fold stands and UpdateStateTree returns nil.
+// TestStateTree_UpdateStateTreeKeepsFoldWhenPruneFails asserts a prune
+// error after a successful fold is not returned: the fold stands and
+// UpdateStateTree returns nil.
 func TestStateTree_UpdateStateTreeKeepsFoldWhenPruneFails(t *testing.T) {
 	tree, ids := buildDirectTreeToHeight(t, 3)
 	defer tree.stop()
@@ -180,9 +183,10 @@ func TestStateTree_UpdateStateTreeKeepsFoldWhenPruneFails(t *testing.T) {
 	}
 }
 
-// TestStateTree_CorruptTreeErrorsNameDirectory asserts that a corrupt record surfacing through
-// ComputeStateRoot, UpdateStateTree or TruncateStateTreeTo is reported as trie.ErrCorrupt with the
-// tree's directory and the remedy.
+// TestStateTree_CorruptTreeErrorsNameDirectory asserts that a corrupt
+// record surfacing through ComputeStateRoot, UpdateStateTree or
+// TruncateStateTreeTo is reported as trie.ErrCorrupt with the tree's
+// directory and the remedy.
 func TestStateTree_CorruptTreeErrorsNameDirectory(t *testing.T) {
 	check := func(name string, tree *stateTree, err error) {
 		t.Helper()
@@ -217,9 +221,10 @@ func TestStateTree_CorruptTreeErrorsNameDirectory(t *testing.T) {
 	check("TruncateStateTreeTo", truncated, err)
 }
 
-// TestStateTree_TruncateFailureWhileBuildingStopsBuild asserts that a truncate failure on the
-// node's own tree before it latches is not returned to the caller: the build stops instead, and
-// catchUp returns the error from then on.
+// TestStateTree_TruncateFailureWhileBuildingStopsBuild asserts that a
+// truncate failure on the node's own tree before it latches is not
+// returned to the caller: the build stops instead, and catchUp returns
+// the error from then on.
 func TestStateTree_TruncateFailureWhileBuildingStopsBuild(t *testing.T) {
 	tree, ids := buildDirectTreeToHeight(t, 3)
 	defer tree.stop()
@@ -235,16 +240,16 @@ func TestStateTree_TruncateFailureWhileBuildingStopsBuild(t *testing.T) {
 	}
 }
 
-// patchFrontierManager is a fixedFrontierManager that also serves an empty patch for every
-// momentum.
+// patchFrontierManager is a fixedFrontierManager that also serves an
+// empty patch for every momentum.
 type patchFrontierManager struct {
 	fixedFrontierManager
 }
 
 func (patchFrontierManager) GetPatch(types.HashHeight) db.Patch { return db.NewPatch() }
 
-// sporkMomentumStore is the momentum store surface the build reads: the spork flag, momentums by
-// height and the frontier identifier.
+// sporkMomentumStore is the momentum store surface the build reads: the
+// spork flag, momentums by height and the frontier identifier.
 type sporkMomentumStore struct {
 	store.Momentum
 	active    bool
@@ -262,9 +267,10 @@ func (s *sporkMomentumStore) GetMomentumByHeight(height uint64) (*nom.Momentum, 
 
 func (s *sporkMomentumStore) Identifier() types.HashHeight { return s.frontier }
 
-// TestStateTree_StoppedBuildStaysNotReadyAtActivation asserts that a build that stopped on an
-// error before the state-root spork activated is not retried at activation: the tree stays not
-// ready and the error is logged with the directory.
+// TestStateTree_StoppedBuildStaysNotReadyAtActivation asserts that a
+// build that stopped on an error before the state-root spork activated
+// is not retried at activation: the tree stays not ready and the error
+// is logged with the directory.
 func TestStateTree_StoppedBuildStaysNotReadyAtActivation(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -345,8 +351,9 @@ func TestStateTree_StoppedBuildStaysNotReadyAtActivation(t *testing.T) {
 	}
 }
 
-// TestStateTree_BuildStoppedMessageRestartLine asserts the stopped-build message offers a restart
-// only for errors a restart can resolve.
+// TestStateTree_BuildStoppedMessageRestartLine asserts the
+// stopped-build message offers a restart only for errors a restart can
+// resolve.
 func TestStateTree_BuildStoppedMessageRestartLine(t *testing.T) {
 	tree := newStateTree(t.TempDir(), false)
 	const restart = "Restarting znnd resumes the build"
@@ -371,9 +378,10 @@ func TestStateTree_BuildStoppedMessageRestartLine(t *testing.T) {
 	}
 }
 
-// TestStateTree_InitSkipsTreeWorkBeforeSpork asserts that Init leaves every tree check to the
-// background build while the state-root spork is inactive: a tree whose frontier is not on the
-// chain neither fails Init nor latches. Once the spork is active, Init runs the check and
+// TestStateTree_InitSkipsTreeWorkBeforeSpork asserts that Init leaves
+// every tree check to the background build while the state-root spork
+// is inactive: a tree whose frontier is not on the chain neither fails
+// Init nor latches. Once the spork is active, Init runs the check and
 // reports the foreign tree.
 func TestStateTree_InitSkipsTreeWorkBeforeSpork(t *testing.T) {
 	tree, ids := buildDirectTreeToHeight(t, 3)
@@ -401,7 +409,8 @@ func TestStateTree_InitSkipsTreeWorkBeforeSpork(t *testing.T) {
 	}
 }
 
-// slowMomentumStore delays every momentum read so a build batch outlasts its time budget.
+// slowMomentumStore delays every momentum read so a build batch
+// outlasts its time budget.
 type slowMomentumStore struct {
 	*sporkMomentumStore
 	delay time.Duration
@@ -412,9 +421,11 @@ func (s *slowMomentumStore) GetMomentumByHeight(height uint64) (*nom.Momentum, e
 	return s.sporkMomentumStore.GetMomentumByHeight(height)
 }
 
-// TestStateTree_ActivationCatchUpWarnsWhenBudgetExpires asserts that the activation catch-up
-// stops once its time budget is spent with the tree still behind: the tree stays not ready, the
-// batch keeps the heights it folded, and a Warn line says the background build continues.
+// TestStateTree_ActivationCatchUpWarnsWhenBudgetExpires asserts that
+// the activation catch-up stops once its time budget is spent with the
+// tree still behind: the tree stays not ready, the batch keeps the
+// heights it folded, and a Warn line says the background build
+// continues.
 func TestStateTree_ActivationCatchUpWarnsWhenBudgetExpires(t *testing.T) {
 	tree, ids := buildDirectTreeToHeight(t, 3)
 	defer tree.stop()
@@ -460,7 +471,8 @@ func TestStateTree_ActivationCatchUpWarnsWhenBudgetExpires(t *testing.T) {
 		t.Fatalf("warn lines = %q, want one saying the background build continues", warned)
 	}
 
-	// The background build resumes from the persisted frontier and latches.
+	// The background build resumes from the persisted frontier and
+	// latches.
 	store.delay = 0
 	tree.changes.Lock()
 	defer tree.changes.Unlock()

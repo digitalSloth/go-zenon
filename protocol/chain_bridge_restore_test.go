@@ -547,7 +547,8 @@ func TestInsertChain_TreeFailureRollsCacheBack(t *testing.T) {
 	f := newRestoreFixture(t)
 	defer f.z.StopPanic()
 
-	// The fixture rolls back the chain and the state tree; the cache follows here.
+	// The fixture rolls back the chain and the state tree; the cache
+	// follows here.
 	insert := f.z.Chain().AcquireInsert("test cache rollback")
 	common.FailIfErr(t, f.z.Chain().RollbackCacheTo(insert, f.previous))
 	insert.Unlock()

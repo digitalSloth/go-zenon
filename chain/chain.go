@@ -163,9 +163,9 @@ func (c *chain) Start() error {
 	return nil
 }
 
-// AddMomentumTransaction commits the transaction through the momentum pool, then lets the state
-// tree catch up if that commit activated the state-root spork. It returns no error after the
-// commit.
+// AddMomentumTransaction commits the transaction through the momentum
+// pool, then lets the state tree catch up if that commit activated the
+// state-root spork. It returns no error after the commit.
 func (c *chain) AddMomentumTransaction(insertLocker sync.Locker, transaction *nom.MomentumTransaction) error {
 	if err := c.momentumPool.AddMomentumTransaction(insertLocker, transaction); err != nil {
 		return err

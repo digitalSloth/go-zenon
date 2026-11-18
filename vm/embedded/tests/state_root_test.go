@@ -62,7 +62,8 @@ func activateStateRoot(t *testing.T, z mock.MockZenon) {
 	activate(dpId)
 	activate(srId)
 
-	// The node's state-tree build reads these ids under the insert lock.
+	// The node's state-tree build reads these ids under the insert
+	// lock.
 	insert := z.Chain().AcquireInsert("test: set the activated spork ids")
 	types.DynamicPlasmaSpork.SporkId = dpId
 	types.StateRootSpork.SporkId = srId
@@ -320,9 +321,10 @@ func TestStateRoot_RootsAndProofsAtEveryHeight(t *testing.T) {
 	}
 }
 
-// TestStateRoot_ProofRPCRefusesTreeOffHeader asserts getProof refuses a proof that does not
-// verify against the momentum header's StateRoot, here from a tree whose frontier version was
-// rebuilt from a different write-set.
+// TestStateRoot_ProofRPCRefusesTreeOffHeader asserts getProof refuses a
+// proof that does not verify against the momentum header's StateRoot,
+// here from a tree whose frontier version was rebuilt from a different
+// write-set.
 func TestStateRoot_ProofRPCRefusesTreeOffHeader(t *testing.T) {
 	z := mock.NewMockZenon(t)
 	defer z.StopPanic()
@@ -348,9 +350,10 @@ func TestStateRoot_ProofRPCRefusesTreeOffHeader(t *testing.T) {
 	}
 }
 
-// TestStateRoot_FreshSyncLatchesAtActivation syncs a second node across the activation of the
-// state-root spork: its tree stays not ready until the spork is active, and latches inside the
-// insert that activates it, so the next momentum finds the tree ready.
+// TestStateRoot_FreshSyncLatchesAtActivation syncs a second node across
+// the activation of the state-root spork: its tree stays not ready
+// until the spork is active, and latches inside the insert that
+// activates it, so the next momentum finds the tree ready.
 func TestStateRoot_FreshSyncLatchesAtActivation(t *testing.T) {
 	a := mock.NewMockZenon(t)
 	defer a.StopPanic()
@@ -404,7 +407,8 @@ func TestStateRoot_FreshSyncLatchesAtActivation(t *testing.T) {
 		}
 	}
 	expectNotReady()
-	// Longer than the build's idle pause, so the build has caught up and is idle.
+	// Longer than the build's idle pause, so the build has caught up
+	// and is idle.
 	time.Sleep(1500 * time.Millisecond)
 	expectNotReady()
 

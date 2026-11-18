@@ -536,21 +536,23 @@ func (l *LedgerApi) GetMomentumByHash(hash types.Hash) (*Momentum, error) {
 	return ledgerMomentumToRpc(block)
 }
 
-// StateProof is the response of GetProof: the value at the key (nil if absent), the
-// compressed-sparse proof, and the state root the proof reconstructs to. Root is the momentum
-// header's StateRoot: the node returns a proof only after it verifies against that root.
-// value/proof are base64 in JSON.
+// StateProof is the response of GetProof: the value at the key (nil if
+// absent), the compressed-sparse proof, and the state root the proof
+// reconstructs to. Root is the momentum header's StateRoot: the node
+// returns a proof only after it verifies against that root. value/proof
+// are base64 in JSON.
 type StateProof struct {
 	Value []byte     `json:"value"`
 	Proof []byte     `json:"proof"`
 	Root  types.Hash `json:"root"`
 }
 
-// stateRootMomentumAtHeight resolves a height to its momentum and rejects heights before
-// StateRootSpork's activation: before activation the momentum header carries an empty
-// StateRoot, so the live tree root at that height is not consensus-authenticated. A
-// momentum's version is exactly nom.StateRootMomentumVersion iff StateRootSpork was active at
-// that height (enforced by the verifier's version rule).
+// stateRootMomentumAtHeight resolves a height to its momentum and
+// rejects heights before StateRootSpork's activation: before activation
+// the momentum header carries an empty StateRoot, so the live tree root
+// at that height is not consensus-authenticated. A momentum's version
+// is exactly nom.StateRootMomentumVersion iff StateRootSpork was active
+// at that height (enforced by the verifier's version rule).
 func (l *LedgerApi) stateRootMomentumAtHeight(height uint64) (*nom.Momentum, error) {
 	if height == 0 {
 		return nil, ErrHeightParamIsZero
@@ -579,11 +581,13 @@ func (l *LedgerApi) GetStateRoot(height uint64) (types.Hash, error) {
 	return l.chain.StateRoot(momentum.Identifier())
 }
 
-// GetProof returns a proof that `key` maps to a value (or is absent) in the state at `height`,
-// plus the momentum header's StateRoot it reconstructs to. The node refuses a proof that does
-// not verify against that root with ErrStateProofMismatch; a reorg during the call yields the
-// same error, and a retry answers. The proof verifies with the standalone trie.VerifyProof /
-// trie.VerifyAbsence against the header's StateRoot, so a client needs no node trust.
+// GetProof returns a proof that `key` maps to a value (or is absent) in
+// the state at `height`, plus the momentum header's StateRoot it
+// reconstructs to. The node refuses a proof that does not verify
+// against that root with ErrStateProofMismatch; a reorg during the call
+// yields the same error, and a retry answers. The proof verifies with
+// the standalone trie.VerifyProof / trie.VerifyAbsence against the
+// header's StateRoot, so a client needs no node trust.
 func (l *LedgerApi) GetProof(height uint64, key []byte) (*StateProof, error) {
 	defer common.RecoverStack()
 	momentum, err := l.stateRootMomentumAtHeight(height)
