@@ -6,6 +6,8 @@ import (
 
 	g "github.com/zenon-network/go-zenon/chain/genesis/mock"
 	"github.com/zenon-network/go-zenon/chain/nom"
+	"github.com/zenon-network/go-zenon/common"
+	"github.com/zenon-network/go-zenon/common/db"
 	"github.com/zenon-network/go-zenon/common/trie"
 	"github.com/zenon-network/go-zenon/common/types"
 	"github.com/zenon-network/go-zenon/rpc/api"
@@ -187,5 +189,126 @@ func TestStateRoot_InactiveStaysV2(t *testing.T) {
 	}
 	if !m.StateRoot.IsZero() {
 		t.Fatalf("pre-activation momentum has a non-zero StateRoot: %v", m.StateRoot)
+	}
+}
+
+// TestStateRoot_RootsAndProofsAtEveryHeight checks, at every height of
+// a chain that carries sends, that the stored state root equals the
+// root computed from the enumerated state store under the fold rule,
+// and that every proof the node serves verifies against the header
+// root.
+func TestStateRoot_RootsAndProofsAtEveryHeight(t *testing.T) {
+	z := mock.NewMockZenon(t)
+	defer z.StopPanic()
+	ledgerApi := api.NewLedgerApi(z)
+
+	activateStateRoot(t, z)
+	for i := 0; i < 10; i++ {
+		z.InsertSendBlock(&nom.AccountBlock{
+			Address:       g.User1.Address,
+			ToAddress:     g.User2.Address,
+			TokenStandard: types.ZnnTokenStandard,
+			Amount:        big.NewInt(int64(i+1) * g.Zexp),
+		}, nil, mock.SkipVmChanges)
+		z.InsertNewMomentum()
+	}
+
+	frontier, err := z.Chain().GetFrontierMomentumStore().GetFrontierMomentum()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	balanceKey := func(a types.Address, zts types.ZenonTokenStandard) []byte {
+		return common.JoinBytes([]byte{0x03}, a.Bytes(), []byte{0x03}, zts.Bytes())
+	}
+	keys := [][]byte{
+		balanceKey(g.User1.Address, types.ZnnTokenStandard),
+		balanceKey(g.User1.Address, types.QsrTokenStandard),
+		balanceKey(g.User2.Address, types.ZnnTokenStandard),
+		balanceKey(g.User2.Address, types.QsrTokenStandard),
+		{0x09, 0x11, 0x22, 0x33},
+	}
+
+	const accountSubPrefixIndex = 21
+	rootChecked, proofChecked, presentSeen := 0, 0, 0
+	for h := uint64(1); h <= frontier.Height; h++ {
+		m, err := z.Chain().GetFrontierMomentumStore().GetMomentumByHeight(h)
+		if err != nil || m == nil {
+			t.Fatalf("GetMomentumByHeight(%d) = %v, %v", h, m, err)
+		}
+
+		ms := z.Chain().GetMomentumStore(m.Identifier())
+		it, ok := ms.(interface {
+			NewIterator(prefix []byte) db.StorageIterator
+		})
+		if !ok {
+			t.Fatalf("height %d: momentum store has no NewIterator", h)
+		}
+		var paths []trie.Path
+		var values [][]byte
+		iter := it.NewIterator([]byte{0x03})
+		for iter.Next() {
+			key := iter.Key()
+			if len(key) <= accountSubPrefixIndex {
+				continue
+			}
+			if sub := key[accountSubPrefixIndex]; sub != 0x03 && sub != 0x04 {
+				continue
+			}
+			if len(iter.Value()) == 0 {
+				continue
+			}
+			paths = append(paths, trie.Path(types.NewHash(key)))
+			values = append(values, append([]byte(nil), iter.Value()...))
+		}
+		if err := iter.Error(); err != nil {
+			t.Fatalf("height %d: iterator: %v", h, err)
+		}
+		iter.Release()
+
+		want, err := trie.RootOfLeaves(paths, values)
+		if err != nil {
+			t.Fatalf("height %d: RootOfLeaves: %v", h, err)
+		}
+		got, err := z.Chain().StateRoot(m.Identifier())
+		if err != nil {
+			t.Fatalf("height %d: StateRoot: %v", h, err)
+		}
+		if got != want {
+			t.Fatalf("height %d: stored root %v != root of %d enumerated leaves %v", h, got, len(paths), want)
+		}
+		rootChecked++
+
+		if m.Version != nom.StateRootMomentumVersion {
+			continue
+		}
+
+		root, err := ledgerApi.GetStateRoot(h)
+		if err != nil || root != m.StateRoot {
+			t.Fatalf("height %d: GetStateRoot = %v, %v; header root %v", h, root, err, m.StateRoot)
+		}
+		for _, key := range keys {
+			resp, err := ledgerApi.GetProof(h, key)
+			if err != nil {
+				t.Fatalf("height %d: GetProof(%x): %v", h, key, err)
+			}
+			if resp.Root != m.StateRoot {
+				t.Fatalf("height %d: proof root %v != header root %v", h, resp.Root, m.StateRoot)
+			}
+			var ok bool
+			if resp.Value != nil {
+				ok, err = trie.VerifyProof(m.StateRoot, key, resp.Value, resp.Proof)
+				presentSeen++
+			} else {
+				ok, err = trie.VerifyAbsence(m.StateRoot, key, resp.Proof)
+			}
+			if err != nil || !ok {
+				t.Fatalf("height %d: proof for %x does not verify: ok=%v err=%v", h, key, ok, err)
+			}
+			proofChecked++
+		}
+	}
+	if rootChecked == 0 || proofChecked == 0 || presentSeen == 0 {
+		t.Fatalf("checked %d roots, %d proofs, %d present-key proofs; want all non-zero", rootChecked, proofChecked, presentSeen)
 	}
 }

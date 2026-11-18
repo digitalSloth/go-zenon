@@ -1,10 +1,13 @@
 package trie
 
 import (
+	"bytes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"math/rand"
 	"testing"
+	"time"
 
 	"github.com/syndtr/goleveldb/leveldb"
 	"github.com/syndtr/goleveldb/leveldb/storage"
@@ -174,6 +177,7 @@ func TestNodeTreeDifferential(t *testing.T) {
 	oracle := map[types.Hash][]byte{}
 	var keys [][]byte
 	storedRoots := map[uint64]types.Hash{}
+	oracleAt := map[uint64]map[types.Hash][]byte{}
 
 	const versions = 150
 
@@ -248,7 +252,52 @@ func TestNodeTreeDifferential(t *testing.T) {
 		}
 
 		storedRoots[h] = ntRoot
+		snapshot := make(map[types.Hash][]byte, len(oracle))
+		for p, v := range oracle {
+			snapshot[p] = v
+		}
+		oracleAt[h] = snapshot
 		checkRefcountIntegrity(t, nt)
+	}
+
+	// At every height the leaf set's root equals the stored root, and
+	// every key's proof verifies against it.
+	for h := uint64(1); h <= versions; h++ {
+		leaves := oracleAt[h]
+		paths := make([]Path, 0, len(leaves))
+		values := make([][]byte, 0, len(leaves))
+		for p, v := range leaves {
+			paths = append(paths, Path(p))
+			values = append(values, v)
+		}
+		want, err := RootOfLeaves(paths, values)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if storedRoots[h] != want {
+			t.Fatalf("h=%d stored root %v != RootOfLeaves %v", h, storedRoots[h], want)
+		}
+		for _, k := range keys {
+			value, proof, err := nt.Prove(hh(h), k)
+			if err != nil {
+				t.Fatalf("h=%d Prove: %v", h, err)
+			}
+			if v, ok := leaves[types.NewHash(k)]; ok {
+				if !bytes.Equal(value, v) {
+					t.Fatalf("h=%d Prove value = %x, want %x", h, value, v)
+				}
+				if ok, err := VerifyProof(want, k, v, proof); !ok || err != nil {
+					t.Fatalf("h=%d VerifyProof = %v, %v", h, ok, err)
+				}
+			} else {
+				if value != nil {
+					t.Fatalf("h=%d Prove of an absent key returned %x", h, value)
+				}
+				if ok, err := VerifyAbsence(want, k, proof); !ok || err != nil {
+					t.Fatalf("h=%d VerifyAbsence = %v, %v", h, ok, err)
+				}
+			}
+		}
 	}
 
 	// Historical Root lookups must return the root committed at that height.
@@ -1823,19 +1872,28 @@ func TestNodeTreeFormatMismatch(t *testing.T) {
 }
 
 // TestNodeTreeRefusesPreviousFormat verifies that a database stamped
-// with the previous format byte is refused rather than opened.
+// with an earlier format byte is refused rather than opened, and keeps
+// its format byte.
 func TestNodeTreeRefusesPreviousFormat(t *testing.T) {
-	ldb, err := leveldb.Open(storage.NewMemStorage(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer ldb.Close()
+	for _, format := range []byte{0x02, 0x03} {
+		t.Run(fmt.Sprintf("format %#02x", format), func(t *testing.T) {
+			ldb, err := leveldb.Open(storage.NewMemStorage(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer ldb.Close()
 
-	if err := ldb.Put([]byte{0x05}, []byte{0x02}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := NewNodeTree(ldb); err != ErrFormatMismatch {
-		t.Fatalf("NewNodeTree on a previous-format DB = %v, want ErrFormatMismatch", err)
+			if err := ldb.Put([]byte{0x05}, []byte{format}, nil); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := NewNodeTree(ldb); err != ErrFormatMismatch {
+				t.Fatalf("NewNodeTree on a previous-format DB = %v, want ErrFormatMismatch", err)
+			}
+			got, err := ldb.Get([]byte{0x05}, nil)
+			if err != nil || !bytes.Equal(got, []byte{format}) {
+				t.Fatalf("format byte = %x, %v; want %x", got, err, format)
+			}
+		})
 	}
 }
 
@@ -2356,4 +2414,566 @@ func TestNodeTreeUpdateThenAccumulateFromMerges(t *testing.T) {
 	}
 
 	checkRefcountIntegrity(t, nt)
+}
+
+// commitPaths stages the given leaf paths directly (a path in both set
+// and del is a set) and commits them as height h. Tests use it to drive
+// chosen paths, since Update hashes keys.
+func commitPaths(t *testing.T, nt *NodeTree, h uint64, set map[types.Hash][]byte, del []types.Hash) error {
+	t.Helper()
+	staged := map[types.Hash]stagedOp{}
+	for _, p := range del {
+		staged[p] = stagedOp{del: true}
+	}
+	for p, v := range set {
+		staged[p] = stagedOp{value: v}
+	}
+	nt.staged = staged
+	return nt.Commit(hh(h))
+}
+
+// provePath proves path p against the version root stored at height h.
+func provePath(t *testing.T, nt *NodeTree, h uint64, p types.Hash) (bool, []byte, walkProof, error) {
+	t.Helper()
+	root, err := nt.loadVersionRoot(h)
+	if err != nil {
+		t.Fatalf("loadVersionRoot(%d): %v", h, err)
+	}
+	return (&readCtx{ldb: nt.ldb}).prove(root, p)
+}
+
+// pathWithBit returns base with bit `level` flipped.
+func pathWithBit(base types.Hash, level int) types.Hash {
+	base[level>>3] ^= 1 << (7 - uint(level&7))
+	return base
+}
+
+// nodeRecordCount counts the node records in the store.
+func nodeRecordCount(t *testing.T, nt *NodeTree) int {
+	t.Helper()
+	n, _ := countNodeStoreRecords(t, nt)
+	return n
+}
+
+// loadInternal reads and decodes the internal record stored under id.
+func loadInternal(t *testing.T, nt *NodeTree, id types.Hash) *diskInternal {
+	t.Helper()
+	data, err := nt.ldb.Get(nsNodeKey(id), nil)
+	if err != nil {
+		t.Fatalf("Get(%v): %v", id, err)
+	}
+	node, err := deserializeNode(data)
+	if err != nil {
+		t.Fatalf("deserializeNode(%v): %v", id, err)
+	}
+	n, ok := node.(*diskInternal)
+	if !ok {
+		t.Fatalf("record %v is not an internal node", id)
+	}
+	return n
+}
+
+// deleteSubtreeRecords removes the record under id and every record
+// below it.
+func deleteSubtreeRecords(t *testing.T, nt *NodeTree, id types.Hash) {
+	t.Helper()
+	data, err := nt.ldb.Get(nsNodeKey(id), nil)
+	if err != nil {
+		t.Fatalf("Get(%v): %v", id, err)
+	}
+	node, err := deserializeNode(data)
+	if err != nil {
+		t.Fatalf("deserializeNode(%v): %v", id, err)
+	}
+	if n, ok := node.(*diskInternal); ok {
+		deleteSubtreeRecords(t, nt, n.leftId)
+		deleteSubtreeRecords(t, nt, n.rightId)
+	}
+	if err := nt.ldb.Delete(nsNodeKey(id), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestNodeTreeChainDivergenceInsert checks that an insert diverging
+// above an internal node adds one branch record over the node's
+// unchanged id. The records of the root's right subtree are deleted, so
+// a commit that reads past the leftmost spine fails.
+func TestNodeTreeChainDivergenceInsert(t *testing.T) {
+	// B has bit 20 clear, so the root's left subtree holds B and
+	// pathWithBit(B, 30), and the right subtree holds pathWithBit(B, 20).
+	var base types.Hash
+	for i := 0; ; i++ {
+		base = types.NewHash([]byte{byte(i)})
+		if pathBit(base, 20) == 0 {
+			break
+		}
+	}
+	p1, p2, p3 := base, pathWithBit(base, 20), pathWithBit(base, 30)
+	v := []byte("v")
+
+	setup := func(t *testing.T) (*NodeTree, types.Hash, map[types.Hash][]byte) {
+		nt := newMemNodeTree(t)
+		ref := map[types.Hash][]byte{p1: v, p2: v, p3: v}
+		if err := commitPaths(t, nt, 1, map[types.Hash][]byte{p1: v, p2: v, p3: v}, nil); err != nil {
+			t.Fatal(err)
+		}
+		root, err := nt.Root(hh(1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := loadInternal(t, nt, root)
+		if rec.level != 20 {
+			t.Fatalf("root level = %d, want 20", rec.level)
+		}
+		deleteSubtreeRecords(t, nt, rec.rightId)
+		return nt, root, ref
+	}
+
+	t.Run("one insert", func(t *testing.T) {
+		nt, root1, ref := setup(t)
+		d := pathWithBit(base, 5)
+		before := nodeRecordCount(t, nt)
+		if err := commitPaths(t, nt, 2, map[types.Hash][]byte{d: v}, nil); err != nil {
+			t.Fatalf("Commit: %v", err)
+		}
+		if got := nodeRecordCount(t, nt) - before; got != 2 {
+			t.Fatalf("node records grew by %d, want 2", got)
+		}
+		root2, err := nt.Root(hh(2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := loadInternal(t, nt, root2)
+		if rec.level != 5 {
+			t.Fatalf("new root level = %d, want 5", rec.level)
+		}
+		same, other := rec.leftId, rec.rightId
+		if pathBit(base, 5) == 1 {
+			same, other = rec.rightId, rec.leftId
+		}
+		if same != root1 {
+			t.Fatalf("subtree on the old side = %v, want the previous root %v", same, root1)
+		}
+		if other != LeafHash(d, v) {
+			t.Fatalf("subtree on the new side = %v, want the new leaf %v", other, LeafHash(d, v))
+		}
+		ref[d] = v
+		if want := oracleRoot(ref); root2 != want {
+			t.Fatalf("Root = %v, want %v", root2, want)
+		}
+	})
+
+	t.Run("two inserts", func(t *testing.T) {
+		nt, _, ref := setup(t)
+		d1, d2 := pathWithBit(base, 5), pathWithBit(base, 12)
+		before := nodeRecordCount(t, nt)
+		if err := commitPaths(t, nt, 2, map[types.Hash][]byte{d1: v, d2: v}, nil); err != nil {
+			t.Fatalf("Commit: %v", err)
+		}
+		if got := nodeRecordCount(t, nt) - before; got != 4 {
+			t.Fatalf("node records grew by %d, want 4", got)
+		}
+		ref[d1], ref[d2] = v, v
+		root2, err := nt.Root(hh(2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := oracleRoot(ref); root2 != want {
+			t.Fatalf("Root = %v, want %v", root2, want)
+		}
+	})
+}
+
+// TestNodeTreeCommitKeepsUnchangedIds checks that a commit uses the id
+// of an unchanged leaf as it stands, without reading or re-hashing its
+// record: the leaf's record is overwritten with another value before
+// the commit and the root still matches the oracle.
+func TestNodeTreeCommitKeepsUnchangedIds(t *testing.T) {
+	nt := newMemNodeTree(t)
+	a, b := types.NewHash([]byte("a")), types.NewHash([]byte("b"))
+	v, v2, w := []byte("v"), []byte("other"), []byte("w")
+
+	if err := commitPaths(t, nt, 1, map[types.Hash][]byte{a: v}, nil); err != nil {
+		t.Fatal(err)
+	}
+	rec := serializeLeaf(&diskLeaf{path: a, value: v2})
+	if err := nt.ldb.Put(nsNodeKey(LeafHash(a, v)), rec, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := commitPaths(t, nt, 2, map[types.Hash][]byte{b: w}, nil); err != nil {
+		t.Fatal(err)
+	}
+	got, err := nt.Root(hh(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := oracleRoot(map[types.Hash][]byte{a: v, b: w}); got != want {
+		t.Fatalf("Root = %v, want %v", got, want)
+	}
+}
+
+// runBounded runs f on its own goroutine and fails the test if f panics
+// or does not return within 10 seconds.
+func runBounded(t *testing.T, label string, f func()) {
+	t.Helper()
+	type outcome struct{ panicked interface{} }
+	done := make(chan outcome, 1)
+	go func() {
+		var o outcome
+		defer func() {
+			o.panicked = recover()
+			done <- o
+		}()
+		f()
+	}()
+	select {
+	case o := <-done:
+		if o.panicked != nil {
+			t.Fatalf("%s panicked: %v", label, o.panicked)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("%s did not return within 10s", label)
+	}
+}
+
+// TestNodeTreeRejectsMalformedRecords checks that a record the walks
+// cannot trust makes commit, ComputeRoot and Prove return ErrCorrupt,
+// without a panic or a loop, and that Prune and Truncate return over
+// the same records.
+func TestNodeTreeRejectsMalformedRecords(t *testing.T) {
+	k := accountKey(0x03, 0x01)
+	target := types.NewHash(k)
+	val := []byte("x")
+
+	type crafter struct {
+		t  *testing.T
+		nt *NodeTree
+	}
+	put := func(c *crafter, id types.Hash, data []byte) types.Hash {
+		if err := c.nt.ldb.Put(nsNodeKey(id), data, nil); err != nil {
+			c.t.Fatal(err)
+		}
+		return id
+	}
+	leaf := func(c *crafter, p types.Hash) types.Hash {
+		return put(c, LeafHash(p, val), serializeLeaf(&diskLeaf{path: p, value: val}))
+	}
+	// branch stores an internal record at `level` under id, with taken
+	// on the side the target's bit selects and other on the opposite side.
+	branch := func(c *crafter, id types.Hash, level int, taken, other types.Hash) types.Hash {
+		n := &diskInternal{level: level}
+		if pathBit(target, level) == 0 {
+			n.leftId, n.rightId = taken, other
+		} else {
+			n.leftId, n.rightId = other, taken
+		}
+		return put(c, id, serializeInternal(n))
+	}
+	// pair stores an internal record at `level` over two valid leaves.
+	pair := func(c *crafter, id types.Hash, level int) types.Hash {
+		return branch(c, id, level, leaf(c, target), leaf(c, pathWithBit(target, level)))
+	}
+	label := func(s string) types.Hash { return types.NewHash([]byte(s)) }
+
+	cases := []struct {
+		name      string
+		misplaced bool
+		craft     func(c *crafter) types.Hash
+	}{
+		{"zero child", false, func(c *crafter) types.Hash {
+			return branch(c, label("root"), 0, types.Hash{}, leaf(c, pathWithBit(target, 0)))
+		}},
+		{"missing child record", false, func(c *crafter) types.Hash {
+			return branch(c, label("root"), 0, label("no-record"), leaf(c, pathWithBit(target, 0)))
+		}},
+		{"missing root record", false, func(c *crafter) types.Hash {
+			return label("missing-root")
+		}},
+		{"self reference", false, func(c *crafter) types.Hash {
+			return branch(c, label("root"), 0, label("root"), leaf(c, pathWithBit(target, 0)))
+		}},
+		{"ancestor reference", false, func(c *crafter) types.Hash {
+			child := branch(c, label("child"), 3, label("root"), leaf(c, pathWithBit(target, 3)))
+			return branch(c, label("root"), 0, child, leaf(c, pathWithBit(target, 0)))
+		}},
+		{"child level equal to parent level", false, func(c *crafter) types.Hash {
+			child := pair(c, label("child"), 2)
+			return branch(c, label("root"), 2, child, leaf(c, pathWithBit(target, 2)))
+		}},
+		{"child level below parent level", false, func(c *crafter) types.Hash {
+			child := pair(c, label("child"), 1)
+			return branch(c, label("root"), 2, child, leaf(c, pathWithBit(target, 2)))
+		}},
+		{"two-byte level record", false, func(c *crafter) types.Hash {
+			// The 67 bytes are laid out so that a decoder reading
+			// a 66-byte record from them finds a level of 1 and
+			// two stored leaf children.
+			idL := types.Hash{}
+			for i := 1; i < 32; i++ {
+				idL[i] = 0xaa
+			}
+			idR := types.Hash{0x42}
+			for i := 1; i < 32; i++ {
+				idR[i] = 0xbb
+			}
+			leftPath, rightPath := target, pathWithBit(target, 1)
+			if pathBit(target, 1) == 1 {
+				leftPath, rightPath = rightPath, leftPath
+			}
+			put(c, idL, serializeLeaf(&diskLeaf{path: leftPath, value: val}))
+			put(c, idR, serializeLeaf(&diskLeaf{path: rightPath, value: val}))
+			rec := []byte{nsInternalTag, 0x01, 0x00}
+			rec = append(rec, idL[1:]...)
+			rec = append(rec, idR[0])
+			rec = append(rec, idR[1:]...)
+			rec = append(rec, 0x00)
+			if len(rec) != 67 {
+				c.t.Fatalf("record length %d, want 67", len(rec))
+			}
+			child := put(c, label("long"), rec)
+			return branch(c, label("root"), 0, child, leaf(c, pathWithBit(target, 0)))
+		}},
+		{"self reference below a rising level", true, func(c *crafter) types.Hash {
+			// A level 5 record under a level 2 root whose left
+			// child is itself: only the rep-path walk reaches it.
+			x := label("x")
+			put(c, x, serializeInternal(&diskInternal{
+				level:   5,
+				leftId:  x,
+				rightId: leaf(c, pathWithBit(target, 5)),
+			}))
+			root := &diskInternal{
+				level:   2,
+				leftId:  x,
+				rightId: leaf(c, pathWithBit(target, 2)),
+			}
+			return put(c, label("root"), serializeInternal(root))
+		}},
+		{"leaf against its parent's routing bit", true, func(c *crafter) types.Hash {
+			bad := leaf(c, pathWithBit(target, 0))
+			other := leaf(c, pathWithBit(pathWithBit(target, 0), 9))
+			return branch(c, label("root"), 0, bad, other)
+		}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			build := func(t *testing.T) *NodeTree {
+				nt := newMemNodeTree(t)
+				p := db.NewPatch()
+				p.Put(k, []byte("v"))
+				if err := nt.Update(p); err != nil {
+					t.Fatal(err)
+				}
+				if err := nt.Commit(hh(1)); err != nil {
+					t.Fatal(err)
+				}
+				root := tc.craft(&crafter{t: t, nt: nt})
+				if err := nt.ldb.Put(nsVersionKey(1), root[:], nil); err != nil {
+					t.Fatal(err)
+				}
+				return nt
+			}
+			put1 := func() db.Patch { p := db.NewPatch(); p.Put(k, []byte("w")); return p }
+			del1 := func() db.Patch { p := db.NewPatch(); p.Delete(k); return p }
+
+			nt := build(t)
+			var proveErr, putErr, delErr, commitErr error
+			runBounded(t, "walks", func() {
+				_, _, proveErr = nt.Prove(hh(1), k)
+				_, putErr = nt.ComputeRoot(hh(1), put1())
+				_, delErr = nt.ComputeRoot(hh(1), del1())
+				if err := nt.Update(put1()); err != nil {
+					commitErr = err
+					return
+				}
+				commitErr = nt.Commit(hh(2))
+			})
+			if !errors.Is(putErr, ErrCorrupt) {
+				t.Errorf("ComputeRoot(put) = %v, want ErrCorrupt", putErr)
+			}
+			if !errors.Is(commitErr, ErrCorrupt) {
+				t.Errorf("Commit = %v, want ErrCorrupt", commitErr)
+			}
+			if !tc.misplaced {
+				if !errors.Is(proveErr, ErrCorrupt) {
+					t.Errorf("Prove = %v, want ErrCorrupt", proveErr)
+				}
+				if !errors.Is(delErr, ErrCorrupt) {
+					t.Errorf("ComputeRoot(delete) = %v, want ErrCorrupt", delErr)
+				}
+			}
+			if h := nt.FrontierIdentifier().Height; h != 1 {
+				t.Errorf("frontier height = %d, want 1", h)
+			}
+
+			runBounded(t, "Prune", func() { _ = nt.Prune(2) })
+			second := build(t)
+			runBounded(t, "Truncate", func() { _ = second.Truncate(hh(0)) })
+		})
+	}
+}
+
+// pathSequenceOp is one staged change in TestNodeTreePathDifferential.
+type pathSequenceOp int
+
+const (
+	opInsert pathSequenceOp = iota
+	opUpdate
+	opDelete
+	opDeleteAbsent
+)
+
+// TestNodeTreePathDifferential commits random path-level sequences
+// (uniform paths, and paths that share a long prefix with a base) and
+// compares each commit's root, refcounts and proofs with the reference
+// leaf set, and the records an insert writes with the proof's depth.
+func TestNodeTreePathDifferential(t *testing.T) {
+	for seq := 0; seq < 40; seq++ {
+		seq := seq
+		t.Run(fmt.Sprintf("seq%02d", seq), func(t *testing.T) {
+			rng := rand.New(rand.NewSource(int64(1000 + seq)))
+			nt := newMemNodeTree(t)
+
+			var base types.Hash
+			rng.Read(base[:])
+			used := map[types.Hash]bool{}
+			draw := func() types.Hash {
+				for {
+					var p types.Hash
+					rng.Read(p[:])
+					if seq%2 == 0 {
+						pos := rng.Intn(256)
+						q := base
+						for l := pos; l < 256; l++ {
+							if pathBit(p, l) != pathBit(q, l) {
+								q = pathWithBit(q, l)
+							}
+						}
+						p = q
+					}
+					if !used[p] {
+						return p
+					}
+				}
+			}
+			value := func() []byte {
+				v := make([]byte, 1+rng.Intn(40))
+				rng.Read(v)
+				return v
+			}
+
+			ref := map[types.Hash][]byte{}
+			var live []types.Hash
+			remove := func(p types.Hash) {
+				for i, q := range live {
+					if q == p {
+						live = append(live[:i], live[i+1:]...)
+						return
+					}
+				}
+			}
+			checkProof := func(h uint64, p types.Hash) {
+				t.Helper()
+				paths := make([]Path, 0, len(ref))
+				values := make([][]byte, 0, len(ref))
+				for q, v := range ref {
+					paths = append(paths, Path(q))
+					values = append(values, v)
+				}
+				wantPresent, wantValue, wantProof, err := ProveByPath(paths, values, Path(p))
+				if err != nil {
+					t.Fatal(err)
+				}
+				present, gotValue, w, err := provePath(t, nt, h, p)
+				if err != nil {
+					t.Fatalf("h=%d prove: %v", h, err)
+				}
+				if present != wantPresent || !bytes.Equal(gotValue, wantValue) {
+					t.Fatalf("h=%d present=%v value=%x, want present=%v value=%x", h, present, gotValue, wantPresent, wantValue)
+				}
+				if !bytes.Equal(encodeProof(&w), wantProof) {
+					t.Fatalf("h=%d proof differs from ProveByPath", h)
+				}
+			}
+
+			for h := uint64(1); h <= 60; h++ {
+				set := map[types.Hash][]byte{}
+				del := map[types.Hash]bool{}
+				nOps := 1 + rng.Intn(8)
+				var onlyInsert types.Hash
+				onlyInsertOK := false
+				for i := 0; i < nOps; i++ {
+					kind := []pathSequenceOp{opInsert, opInsert, opUpdate, opDelete, opDeleteAbsent}[rng.Intn(5)]
+					if (kind == opUpdate || kind == opDelete) && len(live) == 0 {
+						kind = opInsert
+					}
+					switch kind {
+					case opInsert:
+						p, v := draw(), value()
+						used[p] = true
+						ref[p] = v
+						live = append(live, p)
+						set[p] = v
+						delete(del, p)
+						onlyInsert, onlyInsertOK = p, nOps == 1
+					case opUpdate:
+						p := live[rng.Intn(len(live))]
+						v := ref[p]
+						if rng.Intn(4) != 0 {
+							v = value()
+						}
+						ref[p] = v
+						set[p] = v
+						delete(del, p)
+					case opDelete:
+						p := live[rng.Intn(len(live))]
+						delete(ref, p)
+						remove(p)
+						delete(set, p)
+						del[p] = true
+					case opDeleteAbsent:
+						p := draw()
+						used[p] = true
+						delete(set, p)
+						del[p] = true
+					}
+				}
+				var dels []types.Hash
+				for p := range del {
+					dels = append(dels, p)
+				}
+				before := nodeRecordCount(t, nt)
+				if err := commitPaths(t, nt, h, set, dels); err != nil {
+					t.Fatalf("h=%d Commit: %v", h, err)
+				}
+				got, err := nt.Root(hh(h))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if want := oracleRoot(ref); got != want {
+					t.Fatalf("h=%d root = %v, want %v", h, got, want)
+				}
+				checkRefcountIntegrity(t, nt)
+
+				for i := 0; i < 3 && len(live) > 0; i++ {
+					checkProof(h, live[rng.Intn(len(live))])
+				}
+				checkProof(h, draw())
+
+				if onlyInsertOK {
+					_, _, w, err := provePath(t, nt, h, onlyInsert)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if grew, want := nodeRecordCount(t, nt)-before, len(w.levels)+1; grew != want {
+						t.Fatalf("h=%d single insert grew node records by %d, want %d", h, grew, want)
+					}
+				}
+			}
+			for _, p := range live {
+				checkProof(60, p)
+			}
+		})
+	}
 }

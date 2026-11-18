@@ -165,8 +165,9 @@ func (s *stateTree) bulkBatchSize() uint64 {
 	return stateTreeBuildBulkBatchSize
 }
 
-// open opens the tree's leveldb and NodeTree, and refuses a directory that holds any other
-// database. A no-op once already open, so Init can be called more than once
+// open opens the tree's leveldb and NodeTree, and refuses a directory
+// that holds another database or a state tree in another format. A
+// no-op once already open, so Init can be called more than once
 // (chain/tests/cache_test.go:279).
 func (s *stateTree) open() error {
 	if s.ldb != nil {
@@ -185,7 +186,7 @@ func (s *stateTree) open() error {
 		_ = ldb.Close()
 		s.ldb = nil
 		if err == trie.ErrFormatMismatch {
-			return fmt.Errorf("state-tree directory %s holds a database that is not a state tree; delete the directory or point the node at an empty one: %w", s.dir, err)
+			return fmt.Errorf("state-tree directory %s holds a state tree in another format or a database that is not a state tree; delete the directory and the node rebuilds the state tree from the chain, or point the node at an empty one: %w", s.dir, err)
 		}
 		return err
 	}

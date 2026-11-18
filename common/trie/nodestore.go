@@ -27,12 +27,13 @@ import (
 //
 // Node bytes:
 //
-//	Leaf:     0x00 ‖ path[32] ‖ value[...]           (variable length, ≥33 bytes)
-//	Internal: 0x01 ‖ level[2] ‖ leftHash[32] ‖ leftId[32] ‖ rightHash[32] ‖ rightId[32]  (131 bytes)
+//	Leaf:     0x00 ‖ path[32] ‖ value[...]         (variable length, ≥33 bytes)
+//	Internal: 0x01 ‖ level[1] ‖ leftId[32] ‖ rightId[32]   (66 bytes)
 //
 // The leaf stores the raw value bytes. The id is LeafHash(path, value).
 // An internal node's id is InternalHash(level, leftId, rightId), so
-// every id is the hash of the subtree it roots.
+// every id is the hash of the subtree it roots. The level is the bit
+// the node splits on, 0 to 255.
 //
 // Every id is non-zero. The zero hash stands for the empty tree: a
 // version root, or a subtree that a commit emptied. An internal record
@@ -59,11 +60,12 @@ var (
 
 // nsCurrentFormatVersion is the format version this binary writes. A DB carrying a different
 // byte (or no byte at all) is a foreign format; NewNodeTree returns ErrFormatMismatch.
-const nsCurrentFormatVersion = byte(0x03)
+const nsCurrentFormatVersion = byte(0x04)
 
-// ErrFormatMismatch is returned by NewNodeTree when the DB is non-empty and lacks the current
-// format-version marker: the directory holds some other database.
-var ErrFormatMismatch = errors.New("trie: not a state-tree database")
+// ErrFormatMismatch is returned by NewNodeTree when the DB is
+// non-empty and lacks the current format-version marker: the directory
+// holds some other database, or a state tree in another format.
+var ErrFormatMismatch = errors.New("trie: not a state-tree database of this format")
 
 var (
 	ErrNoVersion = errors.New("trie: no such version")
@@ -88,8 +90,8 @@ const (
 	nsInternalTag = 0x01
 
 	// Serialized sizes.
-	nsLeafMinSize  = 1 + 32                    // tag + path (value is variable length, may be 0 bytes)
-	nsInternalSize = 1 + 2 + 32 + 32 + 32 + 32 // tag + level + leftHash + leftId + rightHash + rightId
+	nsLeafMinSize  = 1 + 32          // tag + path (value is variable length, may be 0 bytes)
+	nsInternalSize = 1 + 1 + 32 + 32 // tag + level + leftId + rightId
 )
 
 // zeroHash stands for the empty tree: a version root, or a subtree that
@@ -113,17 +115,15 @@ func (l *diskLeaf) id() types.Hash {
 
 // diskInternal is a deserialized internal node.
 type diskInternal struct {
-	level     int
-	leftHash  types.Hash // child's subtree hash; equals leftId
-	leftId    types.Hash // child's storage id
-	rightHash types.Hash
-	rightId   types.Hash
+	level   int        // the bit the node splits on, 0 to 255
+	leftId  types.Hash // left child's id, which is its subtree hash
+	rightId types.Hash
 }
 
 // id returns the internal node's storage id: InternalHash(level,
-// leftHash, rightHash).
+// leftId, rightId).
 func (n *diskInternal) id() types.Hash {
-	return InternalHash(uint8(n.level), n.leftHash, n.rightHash)
+	return InternalHash(uint8(n.level), n.leftId, n.rightId)
 }
 
 // ---- serialization / deserialization ----
@@ -139,11 +139,9 @@ func serializeLeaf(l *diskLeaf) []byte {
 func serializeInternal(n *diskInternal) []byte {
 	b := make([]byte, nsInternalSize)
 	b[0] = nsInternalTag
-	binary.BigEndian.PutUint16(b[1:3], uint16(n.level))
-	copy(b[3:35], n.leftHash[:])
-	copy(b[35:67], n.leftId[:])
-	copy(b[67:99], n.rightHash[:])
-	copy(b[99:131], n.rightId[:])
+	b[1] = byte(n.level)
+	copy(b[2:34], n.leftId[:])
+	copy(b[34:66], n.rightId[:])
 	return b
 }
 
@@ -168,15 +166,30 @@ func deserializeNode(data []byte) (interface{}, error) {
 			return nil, ErrCorrupt
 		}
 		n := &diskInternal{}
-		n.level = int(binary.BigEndian.Uint16(data[1:3]))
-		copy(n.leftHash[:], data[3:35])
-		copy(n.leftId[:], data[35:67])
-		copy(n.rightHash[:], data[67:99])
-		copy(n.rightId[:], data[99:131])
+		n.level = int(data[1])
+		copy(n.leftId[:], data[2:34])
+		copy(n.rightId[:], data[34:66])
+		if n.leftId == zeroHash || n.rightId == zeroHash {
+			return nil, ErrCorrupt
+		}
 		return n, nil
 	default:
 		return nil, ErrCorrupt
 	}
+}
+
+// decodeAt deserializes a record that a walk reached with `start` as
+// the lowest level it may hold. An internal record whose level is
+// below start is ErrCorrupt.
+func decodeAt(data []byte, start int) (interface{}, error) {
+	node, err := deserializeNode(data)
+	if err != nil {
+		return nil, err
+	}
+	if n, ok := node.(*diskInternal); ok && n.level < start {
+		return nil, ErrCorrupt
+	}
+	return node, nil
 }
 
 // ---- storage key helpers ----
@@ -491,8 +504,9 @@ func (t *NodeTree) ComputeRoot(previous types.HashHeight, changes db.Patch) (typ
 // commitCtx holds the state for a single Commit: a leveldb batch, a pending-node cache
 // (nodes written to batch but not yet in ldb), and a refcount accumulator.
 // The pending cache is essential: new nodes are added to batch during CoW traversal; if a
-// later step needs to read back a newly-written node (e.g. collectLeaves on a chain-div
-// restructure), it must find it in pending, not ldb.
+// later step needs to read back a newly-written node (e.g. a rep-path
+// walk through a branch built earlier in the commit), it must find it in
+// pending, not ldb.
 type commitCtx struct {
 	ldb     *leveldb.DB
 	batch   *leveldb.Batch
@@ -500,22 +514,21 @@ type commitCtx struct {
 	rc      *refcountAccum
 }
 
-// loadNode loads a node by id, checking the pending cache first, then disk.
-func (ctx *commitCtx) loadNode(id types.Hash) (interface{}, error) {
-	if id == zeroHash {
-		return nil, nil
-	}
+// loadNode loads a node by id, checking the pending cache first, then
+// disk. A record that is missing is ErrCorrupt, as is an internal record
+// whose level is below start.
+func (ctx *commitCtx) loadNode(id types.Hash, start int) (interface{}, error) {
 	if data, ok := ctx.pending[id]; ok {
-		return deserializeNode(data)
+		return decodeAt(data, start)
 	}
 	data, err := ctx.ldb.Get(nsNodeKey(id), nil)
 	if err == leveldb.ErrNotFound {
-		return nil, nil
+		return nil, ErrCorrupt
 	}
 	if err != nil {
 		return nil, err
 	}
-	return deserializeNode(data)
+	return decodeAt(data, start)
 }
 
 // nodeExists checks whether a node is already known (pending or on disk).
@@ -555,138 +568,157 @@ func (ctx *commitCtx) applyChanges(
 		return nodeId, nil
 	}
 
+	// Only the empty version root is zero: a decoded child never is.
 	if nodeId == zeroHash {
-		if len(inserts) == 0 {
-			return zeroHash, nil
-		}
 		return ctx.buildSubtree(level, inserts)
 	}
 
-	raw, err := ctx.loadNode(nodeId)
+	raw, err := ctx.loadNode(nodeId, level)
 	if err != nil {
 		return zeroHash, err
-	}
-	if raw == nil {
-		if len(inserts) == 0 {
-			return zeroHash, nil
-		}
-		return ctx.buildSubtree(level, inserts)
 	}
 
 	switch node := raw.(type) {
 	case *diskLeaf:
-		return ctx.applyToLeaf(node, level, inserts, deletes)
+		return ctx.applyToLeaf(nodeId, node, level, inserts, deletes)
 	case *diskInternal:
-		return ctx.applyToInternal(node, level, inserts, deletes)
+		return ctx.applyToInternal(nodeId, node, level, inserts, deletes)
 	default:
 		return zeroHash, ErrCorrupt
 	}
 }
 
-// applyToLeaf applies changes to a subtree currently consisting of a single leaf.
+// applyToLeaf applies changes to a subtree currently consisting of a
+// single leaf with id `id`. A delete of any other path is absent and
+// ignored. The leaf keeps its id unless its own path is changed.
 func (ctx *commitCtx) applyToLeaf(
-	existing *diskLeaf,
+	id types.Hash,
+	leaf *diskLeaf,
 	level int,
 	inserts map[types.Hash][]byte,
 	deletes map[types.Hash]bool,
 ) (types.Hash, error) {
-	working := map[types.Hash][]byte{}
-
-	if deletes[existing.path] {
-		if v, ok := inserts[existing.path]; ok {
-			working[existing.path] = v
-		}
-	} else if v, ok := inserts[existing.path]; ok {
-		working[existing.path] = v
-	} else {
-		working[existing.path] = existing.value
-	}
-
+	others := make(map[types.Hash][]byte, len(inserts))
 	for path, v := range inserts {
-		if path != existing.path {
-			working[path] = v
+		if path != leaf.path {
+			others[path] = v
 		}
 	}
 
-	if len(working) == 0 {
-		return zeroHash, nil
+	var cur types.Hash
+	if v, ok := inserts[leaf.path]; ok {
+		var err error
+		cur, err = ctx.buildSubtree(level, map[types.Hash][]byte{leaf.path: v})
+		if err != nil {
+			return zeroHash, err
+		}
+	} else if deletes[leaf.path] {
+		return ctx.buildSubtree(level, others)
+	} else {
+		cur = id
 	}
-	return ctx.buildSubtree(level, working)
+	return ctx.graft(cur, leaf.path, pathBits, level, others)
 }
 
-// applyToInternal applies changes to a subtree rooted at an internal node.
+// applyToInternal applies changes to a subtree rooted at an internal
+// node `node` with id `id`.
 func (ctx *commitCtx) applyToInternal(
+	id types.Hash,
 	node *diskInternal,
 	level int,
 	inserts map[types.Hash][]byte,
 	deletes map[types.Hash]bool,
 ) (types.Hash, error) {
 	M := node.level
+	if M == level {
+		return ctx.applyToInternalAtLevel(node, inserts, deletes)
+	}
 
-	if M > level {
-		// The leaves share bits level..M-1. Get a representative path.
-		repPath, err := ctx.getRepPath(node)
+	// The leaves share bits level..M-1. A path is inside when it agrees
+	// with them there, and outside when it diverges first.
+	repPath, err := ctx.getRepPath(node)
+	if err != nil {
+		return zeroHash, err
+	}
+
+	insideInserts := map[types.Hash][]byte{}
+	outsideInserts := map[types.Hash][]byte{}
+	insideDeletes := map[types.Hash]bool{}
+	for path, v := range inserts {
+		if divergeLevelBefore(repPath, path, level, M) == M {
+			insideInserts[path] = v
+		} else {
+			outsideInserts[path] = v
+		}
+	}
+	for path := range deletes {
+		// An outside delete names an absent path.
+		if divergeLevelBefore(repPath, path, level, M) == M {
+			insideDeletes[path] = true
+		}
+	}
+
+	cur := id
+	if len(insideInserts) > 0 || len(insideDeletes) > 0 {
+		cur, err = ctx.applyToInternalAtLevel(node, insideInserts, insideDeletes)
 		if err != nil {
 			return zeroHash, err
 		}
+	}
+	if cur == zeroHash {
+		return ctx.buildSubtree(level, outsideInserts)
+	}
+	return ctx.graft(cur, repPath, M, level, outsideInserts)
+}
 
-		// Partition changes: those diverging in the shared prefix vs
-		// those entering the branch at M.
-		chainDivInserts := map[types.Hash][]byte{}
-		branchInserts := map[types.Hash][]byte{}
-		chainDivDeletes := map[types.Hash]bool{}
-		branchDeletes := map[types.Hash]bool{}
-
-		for path, v := range inserts {
-			if divergeLevelBefore(repPath, path, level, M) < M {
-				chainDivInserts[path] = v
-			} else {
-				branchInserts[path] = v
-			}
-		}
-		for path := range deletes {
-			if divergeLevelBefore(repPath, path, level, M) < M {
-				chainDivDeletes[path] = true
-			} else {
-				branchDeletes[path] = true
-			}
-		}
-
-		if len(chainDivInserts) > 0 {
-			// Some inserts diverge in the shared prefix: restructure.
-			// First apply branch-level changes to get the updated existing subtree.
-			var existingId types.Hash
-			if len(branchInserts) > 0 || len(branchDeletes) > 0 {
-				updatedId, err := ctx.applyToInternalAtLevel(node, branchInserts, branchDeletes)
-				if err != nil {
-					return zeroHash, err
-				}
-				existingId = updatedId
-			} else {
-				existingId = node.id()
-			}
-
-			// Collect all leaves from the updated existing subtree.
-			existingLeaves, err := ctx.collectLeaves(existingId)
-			if err != nil {
-				return zeroHash, err
-			}
-			// Merge with chain-diverging inserts; chain-diverging deletes are no-ops.
-			for path, v := range chainDivInserts {
-				existingLeaves[path] = v
-			}
-			if len(existingLeaves) == 0 {
-				return zeroHash, nil
-			}
-			return ctx.buildSubtree(level, existingLeaves)
-		}
-
-		// All changes enter the branch at M.
-		return ctx.applyToInternalAtLevel(node, branchInserts, branchDeletes)
+// graft returns the subtree at `level` holding the existing non-empty
+// subtree `id` and the new leaves in inserts. Every leaf below id
+// agrees with repPath on bits [level, top); every path in inserts
+// should differ from repPath somewhere in [level, top). An insert
+// that agrees with repPath on all of [level, top) can only come from
+// a leaf record stored against its parent's routing bits, and graft
+// returns ErrCorrupt for it. id is kept as is.
+func (ctx *commitCtx) graft(
+	id, repPath types.Hash,
+	top, level int,
+	inserts map[types.Hash][]byte,
+) (types.Hash, error) {
+	if len(inserts) == 0 {
+		return id, nil
 	}
 
-	// level == M.
-	return ctx.applyToInternalAtLevel(node, inserts, deletes)
+	d := top
+	for path := range inserts {
+		if x := divergeLevelBefore(repPath, path, level, top); x < d {
+			d = x
+		}
+	}
+	if d == top {
+		return zeroHash, ErrCorrupt
+	}
+
+	near := map[types.Hash][]byte{}
+	far := map[types.Hash][]byte{}
+	for path, v := range inserts {
+		if pathBit(path, d) == pathBit(repPath, d) {
+			near[path] = v
+		} else {
+			far[path] = v
+		}
+	}
+
+	nearId, err := ctx.graft(id, repPath, top, d+1, near)
+	if err != nil {
+		return zeroHash, err
+	}
+	farId, err := ctx.buildSubtree(d+1, far)
+	if err != nil {
+		return zeroHash, err
+	}
+	if pathBit(repPath, d) == 0 {
+		return ctx.makeInternalNode(d, nearId, farId)
+	}
+	return ctx.makeInternalNode(d, farId, nearId)
 }
 
 // applyToInternalAtLevel processes changes at an internal node where level == node.level.
@@ -745,11 +777,9 @@ func (ctx *commitCtx) makeInternalNode(
 	leftId, rightId types.Hash,
 ) (types.Hash, error) {
 	n := &diskInternal{
-		level:     level,
-		leftHash:  leftId,
-		leftId:    leftId,
-		rightHash: rightId,
-		rightId:   rightId,
+		level:   level,
+		leftId:  leftId,
+		rightId: rightId,
 	}
 	id := n.id()
 
@@ -824,71 +854,27 @@ func (ctx *commitCtx) buildSubtree(
 
 // getRepPath returns a representative leaf path from a diskInternal's subtree.
 func (ctx *commitCtx) getRepPath(node *diskInternal) (types.Hash, error) {
-	cur := node.leftId
-	if cur == zeroHash {
-		cur = node.rightId
-	}
-	return ctx.getRepPathById(cur)
+	return ctx.getRepPathById(node.leftId, node.level+1)
 }
 
 // getRepPathById walks the left-most child chain until a leaf is found.
-func (ctx *commitCtx) getRepPathById(id types.Hash) (types.Hash, error) {
-	cur := id
+// start is the lowest level the record at id may hold.
+func (ctx *commitCtx) getRepPathById(id types.Hash, start int) (types.Hash, error) {
 	for {
-		if cur == zeroHash {
-			return types.Hash{}, ErrCorrupt
-		}
-		raw, err := ctx.loadNode(cur)
+		raw, err := ctx.loadNode(id, start)
 		if err != nil {
 			return types.Hash{}, err
-		}
-		if raw == nil {
-			return types.Hash{}, ErrCorrupt
 		}
 		switch n := raw.(type) {
 		case *diskLeaf:
 			return n.path, nil
 		case *diskInternal:
-			cur = n.leftId
-			if cur == zeroHash {
-				cur = n.rightId
-			}
+			id = n.leftId
+			start = n.level + 1
+		default:
+			return types.Hash{}, ErrCorrupt
 		}
 	}
-}
-
-// collectLeaves returns all leaves in the subtree rooted at `id` as path→rawValue.
-func (ctx *commitCtx) collectLeaves(id types.Hash) (map[types.Hash][]byte, error) {
-	result := map[types.Hash][]byte{}
-	if err := ctx.collectLeavesInto(id, result); err != nil {
-		return nil, err
-	}
-	return result, nil
-}
-
-func (ctx *commitCtx) collectLeavesInto(id types.Hash, out map[types.Hash][]byte) error {
-	if id == zeroHash {
-		return nil
-	}
-	raw, err := ctx.loadNode(id)
-	if err != nil {
-		return err
-	}
-	if raw == nil {
-		return nil
-	}
-	switch node := raw.(type) {
-	case *diskLeaf:
-		out[node.path] = node.value
-	case *diskInternal:
-		if err := ctx.collectLeavesInto(node.leftId, out); err != nil {
-			return err
-		}
-		if err := ctx.collectLeavesInto(node.rightId, out); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // Prove returns the raw value (nil if absent) and a proof for key at
@@ -924,31 +910,32 @@ type readCtx struct {
 	ldb *leveldb.DB
 }
 
-func (rc *readCtx) loadNode(id types.Hash) (interface{}, error) {
-	if id == zeroHash {
-		return nil, nil
-	}
+// loadNode loads a record from disk. A record that is missing is
+// ErrCorrupt, as is an internal record whose level is below start.
+func (rc *readCtx) loadNode(id types.Hash, start int) (interface{}, error) {
 	data, err := rc.ldb.Get(nsNodeKey(id), nil)
 	if err == leveldb.ErrNotFound {
-		return nil, nil
+		return nil, ErrCorrupt
 	}
 	if err != nil {
 		return nil, err
 	}
-	return deserializeNode(data)
+	return decodeAt(data, start)
 }
 
 // prove walks `target` from rootId: at each internal record it appends
 // the level and the untaken child's id, then descends into the taken
 // child. It ends at a leaf record or, for the zero root, at the empty
-// tree. A zero child id or a missing record is ErrCorrupt.
+// tree. A missing record, a zero child id or a level that does not rise
+// along the walk is ErrCorrupt.
 func (rc *readCtx) prove(rootId, target types.Hash) (present bool, value []byte, w walkProof, err error) {
 	if rootId == zeroHash {
 		return false, nil, w, nil
 	}
 	id := rootId
+	start := 0
 	for {
-		raw, err := rc.loadNode(id)
+		raw, err := rc.loadNode(id, start)
 		if err != nil {
 			return false, nil, walkProof{}, err
 		}
@@ -959,15 +946,13 @@ func (rc *readCtx) prove(rootId, target types.Hash) (present bool, value []byte,
 		case *diskInternal:
 			w.levels = append(w.levels, node.level)
 			if pathBit(target, node.level) == 0 {
-				w.siblings = append(w.siblings, node.rightHash)
+				w.siblings = append(w.siblings, node.rightId)
 				id = node.leftId
 			} else {
-				w.siblings = append(w.siblings, node.leftHash)
+				w.siblings = append(w.siblings, node.leftId)
 				id = node.rightId
 			}
-			if id == zeroHash {
-				return false, nil, walkProof{}, ErrCorrupt
-			}
+			start = node.level + 1
 		default:
 			return false, nil, walkProof{}, ErrCorrupt
 		}
@@ -1066,7 +1051,7 @@ func (t *NodeTree) Prune(horizon uint64) error {
 
 // decrementCascade decrements node id's refcount by `by`. If the refcount reaches 0, the
 // node bytes and refcount record are deleted from the batch, and if the node is an Internal,
-// each non-empty child is recursively decremented (−2 if the same id is in both child slots,
+// each child is recursively decremented (−2 if the same id is in both child slots,
 // since refcounts count edges).
 //
 // The refcountAccum `rc` accumulates deltas; the caller must call rc.flush(batch) once after
@@ -1122,20 +1107,13 @@ func decrementCascade(ldb *leveldb.DB, batch *leveldb.Batch, rc *refcountAccum, 
 	}
 
 	// Cascade into children. If both slots hold the same id, decrement by 2.
-	if internal.leftId != zeroHash && internal.leftId == internal.rightId {
+	if internal.leftId == internal.rightId {
 		return decrementCascade(ldb, batch, rc, internal.leftId, 2)
 	}
-	if internal.leftId != zeroHash {
-		if err := decrementCascade(ldb, batch, rc, internal.leftId, 1); err != nil {
-			return err
-		}
+	if err := decrementCascade(ldb, batch, rc, internal.leftId, 1); err != nil {
+		return err
 	}
-	if internal.rightId != zeroHash {
-		if err := decrementCascade(ldb, batch, rc, internal.rightId, 1); err != nil {
-			return err
-		}
-	}
-	return nil
+	return decrementCascade(ldb, batch, rc, internal.rightId, 1)
 }
 
 // ---- refcount accumulator ----
