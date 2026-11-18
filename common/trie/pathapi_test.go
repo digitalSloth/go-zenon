@@ -102,8 +102,8 @@ func TestProveByPathMatchesCore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProveByPath present: unexpected error %v", err)
 	}
-	wantPresent, wantVal, wantSib := proveLeaves(leaves, p0)
-	wantProof := encodeProof(wantPresent, wantVal, p0, wantSib)
+	wantPresent, wantVal, wantW := proveLeaves(leaves, p0)
+	wantProof := encodeProof(&wantW)
 
 	if gotPresent != wantPresent {
 		t.Fatalf("present: got %v want %v", gotPresent, wantPresent)
@@ -120,8 +120,8 @@ func TestProveByPathMatchesCore(t *testing.T) {
 	if err2 != nil {
 		t.Fatalf("ProveByPath absent: unexpected error %v", err2)
 	}
-	wantPresent2, wantVal2, wantSib2 := proveLeaves(leaves, absent)
-	wantProof2 := encodeProof(wantPresent2, wantVal2, absent, wantSib2)
+	wantPresent2, wantVal2, wantW2 := proveLeaves(leaves, absent)
+	wantProof2 := encodeProof(&wantW2)
 
 	if gotPresent2 != wantPresent2 {
 		t.Fatalf("absent present flag: got %v want %v", gotPresent2, wantPresent2)
@@ -262,8 +262,8 @@ func TestPathAPIPropertyCrossCheck(t *testing.T) {
 				t.Fatalf("trial %d path %d: ProveByPath unexpected error %v", trial, i, perr)
 			}
 
-			wantPresent, wantVal, wantSib := proveLeaves(sortedLeaves, types.Hash(targetPath))
-			wantProof := encodeProof(wantPresent, wantVal, types.Hash(targetPath), wantSib)
+			wantPresent, wantVal, wantW := proveLeaves(sortedLeaves, types.Hash(targetPath))
+			wantProof := encodeProof(&wantW)
 
 			if gotPresent != wantPresent {
 				t.Fatalf("trial %d path %d: present flag mismatch", trial, i)
@@ -285,8 +285,8 @@ func TestPathAPIPropertyCrossCheck(t *testing.T) {
 			if perr != nil {
 				t.Fatalf("trial %d absent: ProveByPath unexpected error %v", trial, perr)
 			}
-			wantPresent, wantVal, wantSib := proveLeaves(sortedLeaves, absentPath)
-			wantProof := encodeProof(wantPresent, wantVal, absentPath, wantSib)
+			wantPresent, _, wantW := proveLeaves(sortedLeaves, absentPath)
+			wantProof := encodeProof(&wantW)
 			if gotPresent != wantPresent {
 				t.Fatalf("trial %d absent: present flag mismatch", trial)
 			}

@@ -2,16 +2,13 @@
 // a versioned, history-independent binary sparse Merkle tree whose root is recorded in the
 // momentum header, plus a storage-free proof verifier usable by light clients.
 //
-// The hashing scheme uses constant-zero empty subtrees (emptyHash = 32 zero bytes at every
-// level), raw-value leaf hashing (sha3(path‖value)), interior hashing (sha3(left‖right) with a
-// both-zero short-circuit), and a deepest-first compressed-sparse bitmap proof layout.
-// The fold rule (foldKeep), the full-depth leaf placement, and the proof byte layout are
-// CONSENSUS-VISIBLE and frozen — a divergent hash halts the network, so these must never change
-// once activated.
-//
-// v1 is a full-depth (256-level) binary sparse tree: every key occupies the leaf at
-// sha3(key) (level 256). The 16-ary / divergence-depth storage compaction is deferred to a
-// later release and MUST reproduce the identical full-depth root.
+// The tree is path-compressed: a node exists only where two paths first
+// differ, and it records that bit index (its level). A leaf hashes as
+// SHA3-256(0x00 ‖ path ‖ u32be(len) ‖ SHA3-256(value)) and a node as
+// SHA3-256(0x01 ‖ level ‖ left ‖ right). The empty tree's root is 32
+// zero bytes, and no other hash in the tree is zero. The hashes, the
+// node placement and the proof byte layout are CONSENSUS-VISIBLE and
+// frozen: a divergent hash halts the network.
 //
 // SHARED CORE vs L1 MOMENTUM ADAPTER: hash.go, compute.go, proof.go, and pathapi.go are the
 // shared, frozen, consensus-visible SMT core used by both L1 and L2 — they never hash keys and
@@ -24,38 +21,48 @@
 package trie
 
 import (
+	"encoding/binary"
+
 	"github.com/zenon-network/go-zenon/common/crypto"
 	"github.com/zenon-network/go-zenon/common/types"
 )
 
 const (
-	// treeDepth is the bit-length of a path (= sha3 output). Leaves live at this level.
-	treeDepth = 256
+	// pathBits is the bit-length of a path (= sha3 output).
+	pathBits = 256
+
+	// leafTag and nodeTag prefix the preimage of a leaf hash and a node
+	// hash.
+	leafTag = 0x00
+	nodeTag = 0x01
 )
 
-var (
-	// emptyHash is the empty-subtree hash at every level: a never-written key and a
-	// written-then-deleted key share this value, giving the tree history-independence.
-	// Under the constant-zero profile, empty is the 32-byte zero at ALL levels — no per-level
-	// computation is needed.
-	emptyHash = types.Hash{}
-)
+// emptyHash is the root of the empty tree: 32 zero bytes. No leaf or
+// node hashes to it.
+var emptyHash = types.Hash{}
 
 // LeafHash is the consensus-visible hash of a populated leaf:
-// sha3(path ‖ value), where path = sha3(key) and value is the raw byte value.
-// An empty value ([]byte{}) produces sha3(path), which is non-zero (P-LEAF present-empty).
+// SHA3-256(0x00 ‖ path ‖ u32be(len(value)) ‖ SHA3-256(value)). An empty
+// value ([]byte{}) is a present leaf with length 0 and the hash of the
+// empty string.
 func LeafHash(path types.Hash, value []byte) types.Hash {
-	return types.BytesToHashPanic(crypto.Hash(path[:], value))
+	return leafHashParts(path, uint32(len(value)), types.BytesToHashPanic(crypto.Hash(value)))
+}
+
+// leafHashParts is LeafHash from a value's length and hash, for callers
+// that never hold the value.
+func leafHashParts(path types.Hash, valueLen uint32, valueHash types.Hash) types.Hash {
+	var n [4]byte
+	binary.BigEndian.PutUint32(n[:], valueLen)
+	return types.BytesToHashPanic(crypto.Hash([]byte{leafTag}, path[:], n[:], valueHash[:]))
 }
 
 // InternalHash is the consensus-visible hash of an internal node:
-// sha3(left ‖ right), with a both-empty short-circuit (P-EMPTY): if both children are the
-// constant zero hash the node is also zero (avoids hashing the all-zero leaf).
-func InternalHash(left, right types.Hash) types.Hash {
-	if left == emptyHash && right == emptyHash {
-		return emptyHash
-	}
-	return types.BytesToHashPanic(crypto.Hash(left[:], right[:]))
+// SHA3-256(0x01 ‖ level ‖ left ‖ right), where level is the bit index
+// the node splits on. There is no short-circuit: a node always has two
+// non-empty children.
+func InternalHash(level uint8, left, right types.Hash) types.Hash {
+	return types.BytesToHashPanic(crypto.Hash([]byte{nodeTag, level}, left[:], right[:]))
 }
 
 // pathBit returns bit `level` of `path`, MSB-first (level 0 = most-significant bit).

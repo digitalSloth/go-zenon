@@ -230,8 +230,8 @@ func (t *Tree) Prove(identifier types.HashHeight, key []byte) (value []byte, pro
 	leaves := leavesOf(m)
 	sortLeaves(leaves)
 	path := types.NewHash(key)
-	present, value, sib := proveLeaves(leaves, path)
-	proof = encodeProof(present, value, path, sib)
+	present, value, w := proveLeaves(leaves, path)
+	proof = encodeProof(&w)
 	if present {
 		return value, proof, nil
 	}

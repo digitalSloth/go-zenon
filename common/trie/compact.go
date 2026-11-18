@@ -5,13 +5,19 @@ import "github.com/zenon-network/go-zenon/common/types"
 // CompactTree is an in-memory compact binary sparse Merkle tree.
 //
 // It materialises only two kinds of nodes:
-//   - cLeaf — a populated leaf (path, value).
-//   - cInternal — a true branch: exactly two non-empty children, stored at the level where
-//     the left/right split first occurs.
+//   - cLeaf: a populated leaf (path, value, hash).
+//   - cInternal: a true branch with exactly two non-empty children,
+//     stored at the level where the left/right split first occurs,
+//     with its hash.
 //
-// Single-child chains between a branch and the child below it are implicit; their hashes are
-// bridged on the fly by padSubtree. The resulting root is byte-identical to
-// rootOfLeaves / oracleRoot for every sequence of inserts and deletes.
+// Every node caches its hash, so Root reads one field. The resulting
+// root is byte-identical to rootOfLeaves / oracleRoot for every
+// sequence of inserts and deletes.
+//
+// Nodes are persistent: Insert and Delete build new nodes along the
+// changed path and never write a field of an existing node. A copy of
+// the CompactTree struct is therefore a snapshot that later Insert and
+// Delete calls on either copy never change.
 //
 // CompactTree is the path-native incremental tree. No entry point hashes its path, and a
 // zero-length value is a present-empty leaf, never a deletion. It is in-memory only: no disk, no
@@ -26,10 +32,11 @@ type cNode interface {
 	compactNode()
 }
 
-// cLeaf holds a single populated leaf. Its hash at any level L is padLeaf(leaf, L).
+// cLeaf holds a single populated leaf.
 type cLeaf struct {
 	path  types.Hash
-	value []byte
+	value []byte     // the tree's own copy
+	hash  types.Hash // LeafHash(path, value)
 }
 
 func (*cLeaf) compactNode() {}
@@ -37,24 +44,46 @@ func (*cLeaf) compactNode() {}
 // cInternal is a true-branch internal node. Both children are non-empty (the compact invariant).
 //
 // Fields:
-//   - level: the depth at which this branch exists (bit index MSB-first, 0 = root level).
-//   - leftHash/rightHash: each child's subtree hash at level+1, computed via padSubtree at
-//     insert time. These are what form this node's own hash: InternalHash(leftHash, rightHash),
-//     which equals the subtree hash of this node at `level`.
-//   - left/right: child node pointers (cLeaf or cInternal); nil means empty.
-//   - repPath: the path of any leaf in this subtree (the left-most leaf by convention). Used
-//     only by padSubtree to determine the prefix bits when folding a single-child chain above
-//     this node up to a requested level.
+//   - level: the bit index the branch splits on (MSB-first, 0 = root
+//     level).
+//   - left/right: child nodes (cLeaf or cInternal), never nil.
+//   - repPath: the path of a leaf below this node (the left-most leaf
+//     by convention). Used only
+//     to route an insert or delete past the shared prefix above
+//     `level`.
+//   - hash: InternalHash(level, hashOf(left), hashOf(right)).
 type cInternal struct {
-	level     int
-	leftHash  types.Hash // child hash at level+1
-	rightHash types.Hash // child hash at level+1
-	left      cNode      // nil = empty left child
-	right     cNode      // nil = empty right child
-	repPath   types.Hash // representative path for padSubtree chain-folding
+	level   int
+	left    cNode
+	right   cNode
+	repPath types.Hash
+	hash    types.Hash
 }
 
 func (*cInternal) compactNode() {}
+
+// hashOf returns the hash of a compact subtree; nil (empty) is
+// emptyHash.
+func hashOf(n cNode) types.Hash {
+	switch v := n.(type) {
+	case *cLeaf:
+		return v.hash
+	case *cInternal:
+		return v.hash
+	}
+	return emptyHash
+}
+
+// newInternal builds the branch at `level` over two non-nil children.
+func newInternal(level int, left, right cNode) *cInternal {
+	return &cInternal{
+		level:   level,
+		left:    left,
+		right:   right,
+		repPath: repPathOf(left),
+		hash:    InternalHash(uint8(level), hashOf(left), hashOf(right)),
+	}
+}
 
 // repPathOf returns the representative path for any non-nil cNode.
 func repPathOf(n cNode) types.Hash {
@@ -67,50 +96,11 @@ func repPathOf(n cNode) types.Hash {
 	panic("trie: repPathOf called on nil node")
 }
 
-// padSubtree returns the hash of a compact subtree n at toLevel.
-//
-// If n is nil (empty) it returns emptyHash.
-// If n is a leaf it returns padLeaf(leaf, toLevel) — identical to the compute.go padLeaf.
-// If n is cInternal@M it starts from the node's own hash at level M and folds the implicit
-// single-child chain upward to toLevel using the representative path's prefix bits.
-//
-// Correctness guarantee: padSubtree(n, L) == subtreeHash(n's leaves, L) for every n and L.
-func padSubtree(n cNode, toLevel int) types.Hash {
-	if n == nil {
-		return emptyHash
-	}
-
-	var h types.Hash
-	var fromLevel int
-	var repPath types.Hash
-
-	switch v := n.(type) {
-	case *cLeaf:
-		h = LeafHash(v.path, v.value)
-		fromLevel = treeDepth // leaf hash is at level 256
-		repPath = v.path
-	case *cInternal:
-		h = InternalHash(v.leftHash, v.rightHash) // hash at v.level
-		fromLevel = v.level
-		repPath = v.repPath
-	}
-
-	// Fold the single-child chain from fromLevel-1 down to toLevel.
-	// At each chain level `lvl`, the off-path sibling is emptyHash.
-	for lvl := fromLevel - 1; lvl >= toLevel; lvl-- {
-		if pathBit(repPath, lvl) == 0 {
-			h = InternalHash(h, emptyHash)
-		} else {
-			h = InternalHash(emptyHash, h)
-		}
-	}
-	return h
-}
-
 // divergeLevel returns the first bit position >= startLevel where path a and path b differ.
-// Callers guarantee that a != b, so this always finds a divergence before treeDepth.
+// Callers guarantee that a != b, so this always finds a divergence
+// before pathBits.
 func divergeLevel(a, b types.Hash, startLevel int) int {
-	for lvl := startLevel; lvl < treeDepth; lvl++ {
+	for lvl := startLevel; lvl < pathBits; lvl++ {
 		if pathBit(a, lvl) != pathBit(b, lvl) {
 			return lvl
 		}
@@ -131,130 +121,78 @@ func divergeLevelBefore(a, b types.Hash, startLevel, limit int) int {
 	return limit
 }
 
-// insertNode inserts newLeaf into compact subtree n (living at `level` from the caller's
-// perspective) and returns the new node and its hash at `level`.
-func insertNode(n cNode, level int, newLeaf *cLeaf) (cNode, types.Hash) {
-	if n == nil {
-		return newLeaf, padSubtree(newLeaf, level)
-	}
-
+// insertNode inserts nl into compact subtree n and returns the new
+// subtree. `start` is the first bit not yet known to agree with the
+// subtree: 0 at the root, M+1 below a node at level M.
+func insertNode(n cNode, start int, nl *cLeaf) cNode {
 	switch node := n.(type) {
+	case nil:
+		return nl
 	case *cLeaf:
-		if node.path == newLeaf.path {
-			// Same key: replace value.
-			return newLeaf, padSubtree(newLeaf, level)
+		if node.path == nl.path {
+			return nl
 		}
-		// Different key: create a branch at the divergence level.
-		D := divergeLevel(node.path, newLeaf.path, level)
-		return makeBranch(node, newLeaf, D, level)
-
+		return makeBranch(node, nl, divergeLevel(node.path, nl.path, start))
 	case *cInternal:
 		M := node.level
-		if M > level {
-			// There is a single-child chain from `level` to M-1. Check whether newLeaf
-			// diverges from the existing subtree within that chain.
-			D := divergeLevelBefore(node.repPath, newLeaf.path, level, M)
-			if D < M {
-				// Diverges in the chain: split here, existing subtree is one child.
-				return makeBranch(node, newLeaf, D, level)
-			}
-			// No divergence in chain: newLeaf enters the existing branch at level M.
-			// Fall through to the M == level case below.
+		if d := divergeLevelBefore(node.repPath, nl.path, start, M); d < M {
+			// nl leaves the prefix this subtree shares: split above the
+			// node.
+			return makeBranch(node, nl, d)
 		}
-		// Insert into the appropriate child of this branch at level M.
-		bit := pathBit(newLeaf.path, M)
-		updated := *node // shallow copy
-		if bit == 0 {
-			newLeft, leftHash := insertNode(node.left, M+1, newLeaf)
-			updated.left = newLeft
-			updated.leftHash = leftHash
-		} else {
-			newRight, rightHash := insertNode(node.right, M+1, newLeaf)
-			updated.right = newRight
-			updated.rightHash = rightHash
+		if pathBit(nl.path, M) == 0 {
+			return newInternal(M, insertNode(node.left, M+1, nl), node.right)
 		}
-		// Refresh repPath: always the left child's representative (it is non-nil; if we just
-		// inserted into the left it is definitely non-nil; if not it was already non-nil by
-		// the compact invariant).
-		updated.repPath = repPathOf(updated.left)
-		result := &updated
-		return result, padSubtree(result, level)
+		return newInternal(M, node.left, insertNode(node.right, M+1, nl))
 	}
 	panic("trie: unknown node type in insertNode")
 }
 
-// makeBranch creates a cInternal@D branching between nodes a and b (which diverge at bit D),
-// and returns it along with its hash at `level` (level <= D).
-func makeBranch(a, b cNode, D, level int) (cNode, types.Hash) {
-	aPath := repPathOf(a)
-	node := &cInternal{level: D}
-	if pathBit(aPath, D) == 0 {
-		// a goes left, b goes right.
-		node.left = a
-		node.right = b
-		node.leftHash = padSubtree(a, D+1)
-		node.rightHash = padSubtree(b, D+1)
-		node.repPath = aPath
-	} else {
-		// a goes right, b goes left.
-		node.left = b
-		node.right = a
-		node.leftHash = padSubtree(b, D+1)
-		node.rightHash = padSubtree(a, D+1)
-		node.repPath = repPathOf(b)
+// makeBranch creates a cInternal at level d over nodes a and b, which
+// diverge at bit d, ordered by bit d of a's path.
+func makeBranch(a, b cNode, d int) cNode {
+	if pathBit(repPathOf(a), d) == 0 {
+		return newInternal(d, a, b)
 	}
-	return node, padSubtree(node, level)
+	return newInternal(d, b, a)
 }
 
-// deleteNode removes the leaf with `path` from compact subtree n (living at `level`) and
-// returns the new node and its hash at `level`.
-func deleteNode(n cNode, level int, path types.Hash) (cNode, types.Hash) {
-	if n == nil {
-		return nil, emptyHash
-	}
-
+// deleteNode removes the leaf with `path` from compact subtree n and
+// returns the new subtree. `start` is as for insertNode. A subtree that
+// does not hold `path` is returned unchanged; when a child empties, the
+// surviving sibling takes its parent's place.
+func deleteNode(n cNode, start int, path types.Hash) cNode {
 	switch node := n.(type) {
+	case nil:
+		return nil
 	case *cLeaf:
 		if node.path == path {
-			return nil, emptyHash
+			return nil
 		}
-		// Path not in this subtree: no-op.
-		return node, padSubtree(node, level)
-
+		return node
 	case *cInternal:
 		M := node.level
-		if M > level {
-			// Single-child chain from level to M-1: check if `path` shares the chain prefix.
-			D := divergeLevelBefore(node.repPath, path, level, M)
-			if D < M {
-				// `path` diverges from the chain — it is not in this subtree.
-				return node, padSubtree(node, level)
-			}
-			// Path shares the chain prefix; descend into the branch at M.
+		if divergeLevelBefore(node.repPath, path, start, M) < M {
+			return node
 		}
-		bit := pathBit(path, M)
-		updated := *node
-		if bit == 0 {
-			newLeft, leftHash := deleteNode(node.left, M+1, path)
-			if newLeft == nil {
-				// Left child gone: collapse to right child only.
-				return node.right, padSubtree(node.right, level)
+		if pathBit(path, M) == 0 {
+			left := deleteNode(node.left, M+1, path)
+			if left == node.left {
+				return node
 			}
-			updated.left = newLeft
-			updated.leftHash = leftHash
-			updated.repPath = repPathOf(newLeft)
-		} else {
-			newRight, rightHash := deleteNode(node.right, M+1, path)
-			if newRight == nil {
-				// Right child gone: collapse to left child only.
-				return node.left, padSubtree(node.left, level)
+			if left == nil {
+				return node.right
 			}
-			updated.right = newRight
-			updated.rightHash = rightHash
-			updated.repPath = repPathOf(updated.left)
+			return newInternal(M, left, node.right)
 		}
-		result := &updated
-		return result, padSubtree(result, level)
+		right := deleteNode(node.right, M+1, path)
+		if right == node.right {
+			return node
+		}
+		if right == nil {
+			return node.left
+		}
+		return newInternal(M, node.left, right)
 	}
 	panic("trie: unknown node type in deleteNode")
 }
@@ -265,68 +203,58 @@ func NewCompactTree() *CompactTree {
 }
 
 // Insert inserts or replaces the leaf at path with the given value.
-// path is the position itself and is never hashed; value is the raw value. A zero-length value
-// stores a present-empty leaf.
+// path is the position itself and is never hashed; value is the raw
+// value and is copied. A zero-length value stores a present-empty leaf.
 func (t *CompactTree) Insert(path Path, value []byte) {
-	newLeaf := &cLeaf{path: types.Hash(path), value: value}
-	newRoot, _ := insertNode(t.root, 0, newLeaf)
-	t.root = newRoot
+	v := make([]byte, len(value))
+	copy(v, value)
+	p := types.Hash(path)
+	t.root = insertNode(t.root, 0, &cLeaf{path: p, value: v, hash: LeafHash(p, v)})
 }
 
 // Delete removes the leaf at path. It is a no-op if the path is not present.
 func (t *CompactTree) Delete(path Path) {
-	newRoot, _ := deleteNode(t.root, 0, types.Hash(path))
-	t.root = newRoot
+	t.root = deleteNode(t.root, 0, types.Hash(path))
 }
 
-// Root returns the tree's root hash at level 0.
-//   - Empty tree → emptyHash (zero32)
-//   - Single leaf → padLeaf(leaf, 0) (== padSubtree(leaf, 0))
-//   - Branch at root → InternalHash(leftHash, rightHash) (== padSubtree(branch, 0))
+// Root returns the tree's root hash.
 func (t *CompactTree) Root() types.Hash {
-	if t.root == nil {
-		return emptyHash
-	}
-	return padSubtree(t.root, 0)
+	return hashOf(t.root)
 }
 
 // ProveByPath returns presence, the value if present and the canonical proof bytes for path.
 // Its output is byte-identical to the package-level ProveByPath over the tree's current leaf
-// set. The returned value aliases the stored slice.
+// set. The returned value is a copy, so writing into it leaves the
+// tree and its cached hashes unchanged.
 func (t *CompactTree) ProveByPath(path Path) (present bool, value []byte, proof []byte) {
-	var sib [treeDepth]types.Hash // zero value is emptyHash at every level
-	target := types.Hash(path)
-	present, value = proveCompact(t.root, target, &sib)
-	return present, value, encodeProof(present, value, target, sib)
+	present, value, w := proveCompact(t.root, types.Hash(path))
+	if value != nil {
+		value = append(make([]byte, 0, len(value)), value...)
+	}
+	return present, value, encodeProof(&w)
 }
 
-// proveCompact walks the compact tree towards target, recording the sibling hash at each level
-// where the target's path leaves the tree's populated structure. It follows
-// readCtx.proveFromRoot/proveInternal/proveLeafRule over in-memory nodes.
-func proveCompact(root cNode, target types.Hash, sib *[treeDepth]types.Hash) (present bool, value []byte) {
-	n, level := root, 0
+// proveCompact walks the compact tree towards target, recording the
+// untaken child's hash at each node on the way, and ends at a leaf or
+// on the empty tree.
+func proveCompact(root cNode, target types.Hash) (present bool, value []byte, w walkProof) {
+	n := root
 	for {
 		switch v := n.(type) {
-		case nil: // empty tree
-			return false, nil
+		case nil:
+			return false, nil, w
 		case *cLeaf:
-			if v.path == target {
-				return true, v.value
-			}
-			d := divergeLevel(v.path, target, level)
-			sib[d] = padSubtree(v, d+1)
-			return false, nil
+			present, value = w.endAtLeaf(target, v.path, v.value)
+			return present, value, w
 		case *cInternal:
-			if d := divergeLevelBefore(v.repPath, target, level, v.level); d < v.level {
-				sib[d] = padSubtree(v, d+1) // target leaves the implicit chain above the branch
-				return false, nil
-			}
+			w.levels = append(w.levels, v.level)
 			if pathBit(target, v.level) == 0 {
-				sib[v.level], n = v.rightHash, v.left
+				w.siblings = append(w.siblings, hashOf(v.right))
+				n = v.left
 			} else {
-				sib[v.level], n = v.leftHash, v.right
+				w.siblings = append(w.siblings, hashOf(v.left))
+				n = v.right
 			}
-			level = v.level + 1
 		}
 	}
 }
