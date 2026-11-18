@@ -27,7 +27,7 @@ import (
 //
 // Node bytes:
 //
-//	Leaf:     0x00 ‖ path[32] ‖ value[...]         (variable length, ≥33 bytes)
+//	Leaf:     0x00 ‖ path[32] ‖ value[...]   (≥33 bytes)
 //	Internal: 0x01 ‖ level[1] ‖ leftId[32] ‖ rightId[32]   (66 bytes)
 //
 // The leaf stores the raw value bytes. The id is LeafHash(path, value).
@@ -505,8 +505,8 @@ func (t *NodeTree) ComputeRoot(previous types.HashHeight, changes db.Patch) (typ
 // (nodes written to batch but not yet in ldb), and a refcount accumulator.
 // The pending cache is essential: new nodes are added to batch during CoW traversal; if a
 // later step needs to read back a newly-written node (e.g. a rep-path
-// walk through a branch built earlier in the commit), it must find it in
-// pending, not ldb.
+// walk through a branch built earlier in the commit), it must find it
+// in pending, not ldb.
 type commitCtx struct {
 	ldb     *leveldb.DB
 	batch   *leveldb.Batch
@@ -515,8 +515,8 @@ type commitCtx struct {
 }
 
 // loadNode loads a node by id, checking the pending cache first, then
-// disk. A record that is missing is ErrCorrupt, as is an internal record
-// whose level is below start.
+// disk. A record that is missing is ErrCorrupt, as is an internal
+// record whose level is below start.
 func (ctx *commitCtx) loadNode(id types.Hash, start int) (interface{}, error) {
 	if data, ok := ctx.pending[id]; ok {
 		return decodeAt(data, start)
@@ -1051,8 +1051,8 @@ func (t *NodeTree) Prune(horizon uint64) error {
 
 // decrementCascade decrements node id's refcount by `by`. If the refcount reaches 0, the
 // node bytes and refcount record are deleted from the batch, and if the node is an Internal,
-// each child is recursively decremented (−2 if the same id is in both child slots,
-// since refcounts count edges).
+// each child is recursively decremented (−2 if the same id is in both
+// child slots, since refcounts count edges).
 //
 // The refcountAccum `rc` accumulates deltas; the caller must call rc.flush(batch) once after
 // all cascade calls are done. Node deletes are written directly into `batch`.

@@ -66,6 +66,12 @@ func (b *broadcaster) ReadyToProduce() bool {
 func (b *broadcaster) CreateMomentum(momentumTransaction *nom.MomentumTransaction, detailed *nom.DetailedMomentum) {
 	b.log.Info("creating own momentum", "identifier", momentumTransaction.Momentum.Identifier())
 	insert := b.chain.AcquireInsert(fmt.Sprintf("zenon - create momentum %v", momentumTransaction.Momentum.Identifier()))
+	frontier := b.chain.GetFrontierMomentumStore().Identifier()
+	if momentumTransaction.Momentum.Previous() != frontier {
+		insert.Unlock()
+		b.log.Info("refusing stale own momentum", "identifier", momentumTransaction.Momentum.Identifier(), "frontier", frontier)
+		return
+	}
 	err := b.chain.UpdateCache(insert, detailed, momentumTransaction.Changes)
 	if err != nil {
 		insert.Unlock()
@@ -74,6 +80,11 @@ func (b *broadcaster) CreateMomentum(momentumTransaction *nom.MomentumTransactio
 	}
 	err = b.chain.UpdateStateTree(insert, detailed, momentumTransaction.Changes)
 	if err != nil {
+		if rollbackErr := b.chain.RollbackCacheTo(insert, momentumTransaction.Momentum.Previous()); rollbackErr != nil {
+			insert.Unlock()
+			b.log.Crit("cache rollback failed after failed state-tree update, can't continue", "reason", rollbackErr, "cause", err)
+			os.Exit(2)
+		}
 		insert.Unlock()
 		b.log.Error("failed to insert own momentum to state tree", "reason", err)
 		return

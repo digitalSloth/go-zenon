@@ -31,6 +31,7 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/zenon-network/go-zenon/chain/cache/storage"
+	"github.com/zenon-network/go-zenon/chain/nom"
 	"github.com/zenon-network/go-zenon/chain/store"
 	"github.com/zenon-network/go-zenon/common"
 	"github.com/zenon-network/go-zenon/common/db"
@@ -80,6 +81,8 @@ func NewChain(chainManager db.Manager, cacheManager storage.CacheManager, genesi
 	cache := NewChainCache(cacheManager)
 	accountPool := newAccountPool(momentumPool)
 	accountPool.cacheAt = cache.GetCacheStore
+	stateTree := newStateTree(stateTreeDir, stateTreeArchive)
+	stateTree.awaitSpork = true
 	return &chain{
 		log:                  common.ChainLogger,
 		Genesis:              genesis,
@@ -87,7 +90,7 @@ func NewChain(chainManager db.Manager, cacheManager storage.CacheManager, genesi
 		momentumPool:         momentumPool,
 		momentumEventManager: momentumPool.momentumEventManager,
 		chainCache:           cache,
-		stateTree:            newStateTree(stateTreeDir, stateTreeArchive),
+		stateTree:            stateTree,
 		chainManager:         chainManager,
 		cacheManager:         cacheManager,
 	}
@@ -159,6 +162,18 @@ func (c *chain) Start() error {
 
 	return nil
 }
+
+// AddMomentumTransaction commits the transaction through the momentum
+// pool, then lets the state tree catch up if that commit activated the
+// state-root spork. It returns no error after the commit.
+func (c *chain) AddMomentumTransaction(insertLocker sync.Locker, transaction *nom.MomentumTransaction) error {
+	if err := c.momentumPool.AddMomentumTransaction(insertLocker, transaction); err != nil {
+		return err
+	}
+	c.stateTree.catchUpAtActivation(c.chainManager, c.GetFrontierMomentumStore())
+	return nil
+}
+
 func (c *chain) Stop() error {
 	c.log.Info("stopping ...")
 	defer c.log.Info("stopped")

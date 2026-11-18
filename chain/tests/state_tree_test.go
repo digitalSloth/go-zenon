@@ -23,6 +23,7 @@ const stateTreeTestRetention = uint64(5)
 func newStateChangingChain(t *testing.T) (mock.MockZenon, types.HashHeight) {
 	t.Helper()
 	z := mock.NewMockZenon(t)
+	common.FailIfErr(t, chain.LatchStateTreeAtFrontier(z.Chain()))
 
 	for i := 0; i < 20; i++ {
 		z.InsertSendBlock(&nom.AccountBlock{
@@ -176,6 +177,7 @@ func TestStateTree_ArchiveBuildRetainsEveryVersion(t *testing.T) {
 // against a real chain.Chain instead.
 func TestStateTree_TruncateAfterSpeculativeUpdateRestoresFrontier(t *testing.T) {
 	z := mock.NewMockZenon(t)
+	common.FailIfErr(t, chain.LatchStateTreeAtFrontier(z.Chain()))
 	defer z.StopPanic()
 
 	z.InsertMomentumsTo(5)
@@ -383,6 +385,7 @@ func liveRootAt(t *testing.T, z mock.MockZenon, id types.HashHeight) types.Hash 
 // committed root, giving a seam to also check the memoized result against StateRoot(id).
 func TestStateTree_ComputeStateRootRepeatedCallsAgree(t *testing.T) {
 	z := mock.NewMockZenon(t)
+	common.FailIfErr(t, chain.LatchStateTreeAtFrontier(z.Chain()))
 	defer z.StopPanic()
 
 	z.InsertSendBlock(&nom.AccountBlock{
@@ -415,5 +418,69 @@ func TestStateTree_ComputeStateRootRepeatedCallsAgree(t *testing.T) {
 	}
 	if root1 != committedRoot {
 		t.Fatalf("ComputeStateRoot(id, no-op changes) = %v, want committed root %v", root1, committedRoot)
+	}
+}
+
+// TestStateTree_ComputeStateRootBelowFrontierAfterRollback asserts that
+// after a rollback, ComputeStateRoot on a retained version below the
+// new frontier folds the removed momentum's changes to the root the
+// tree recorded for that height.
+func TestStateTree_ComputeStateRootBelowFrontierAfterRollback(t *testing.T) {
+	z, _ := newStateChangingChain(t)
+	defer z.StopPanic()
+	// The senders alternate, so each of these momentums writes a key
+	// its neighbour does not and folding one momentum's changes onto
+	// any version other than its parent gives a different root.
+	senders := []types.Address{g.User1.Address, g.User2.Address}
+	for i := 0; i < 4; i++ {
+		z.InsertSendBlock(&nom.AccountBlock{
+			Address:       senders[i%2],
+			ToAddress:     senders[(i+1)%2],
+			TokenStandard: types.ZnnTokenStandard,
+			Amount:        big.NewInt(g.Zexp),
+		}, nil, mock.SkipVmChanges)
+		z.InsertNewMomentum()
+	}
+	store := z.Chain().GetFrontierMomentumStore()
+	frontier, err := store.GetFrontierMomentum()
+	common.FailIfErr(t, err)
+	id := frontier.Identifier()
+
+	ids := make(map[uint64]types.HashHeight)
+	roots := make(map[uint64]types.Hash)
+	for h := id.Height - 4; h <= id.Height-2; h++ {
+		momentum, err := store.GetMomentumByHeight(h)
+		common.FailIfErr(t, err)
+		ids[h] = momentum.Identifier()
+		root, err := z.Chain().StateRoot(ids[h])
+		common.FailIfErr(t, err)
+		roots[h] = root
+	}
+	base, target := id.Height-4, id.Height-2
+	removed := id
+
+	insert := z.Chain().AcquireInsert("test rollback below the frontier")
+	captured, err := z.Chain().CaptureBranchAbove(insert, ids[base])
+	common.FailIfErr(t, err)
+	if len(captured) < 2 ||
+		captured[0].Detailed.Momentum.Identifier() != ids[base+1] ||
+		captured[1].Detailed.Momentum.Identifier() != ids[base+2] {
+		insert.Unlock()
+		t.Fatalf("captured branch does not start at heights %d and %d", base+1, base+2)
+	}
+	common.FailIfErr(t, z.Chain().RollbackTo(insert, ids[target]))
+	common.FailIfErr(t, z.Chain().RollbackCacheTo(insert, ids[target]))
+	common.FailIfErr(t, z.Chain().TruncateStateTreeTo(insert, ids[target]))
+	insert.Unlock()
+
+	if _, err := z.Chain().StateRoot(removed); err == nil {
+		t.Fatalf("StateRoot(%v) answered for a momentum the rollback removed", removed)
+	}
+	for i, h := range []uint64{base + 1, base + 2} {
+		got, err := z.Chain().ComputeStateRoot(ids[h-1], captured[i].Changes)
+		common.FailIfErr(t, err)
+		if got != roots[h] {
+			t.Fatalf("ComputeStateRoot(%v) = %v, want the recorded root %v at height %d", ids[h-1], got, roots[h], h)
+		}
 	}
 }

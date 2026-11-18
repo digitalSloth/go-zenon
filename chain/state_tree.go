@@ -2,6 +2,8 @@ package chain
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -35,18 +37,26 @@ func getConsensusOpenFilesCacheCapacity() int {
 	}
 }
 
-// stateTree maintains the versioned Merkleized state tree. Init reconciles a small
-// gap (at most stateTreeBuildTailBatchSize heights) synchronously at startup; any larger gap is
-// left for the background build goroutine launched from chain.Start, which advances the tree one
-// bounded batch at a time, holding the chain's insert lock for the duration of each batch.
-// UpdateStateTree becomes the tree's sole writer, folding one momentum per call, once the build's
-// latch (ready) flips true; before then it is a no-op for any height the build has not reached
-// yet, and TruncateStateTreeTo mirrors that split for reorgs. The tree is maintained for every
-// momentum from genesis onward so the root is ready the moment StateRootSpork activates; the root
-// is only produced/enforced once the spork is active (worker + verifier), not here.
-// stateTreeRetentionMargin is kept beyond the reorg window so a pruned node can still serve
-// recent proofs — comfortably past an off-chain challenge window (≈ MomentumsPerEpoch). ~2 days
-// at 10s momentums. The reorg-safety floor is GetRollbackCacheSize(); this is added on top.
+// stateTree maintains the versioned Merkleized state tree. Init
+// reconciles a small gap (at most stateTreeBuildTailBatchSize heights)
+// synchronously at startup; any larger gap is left for the background
+// build goroutine launched from chain.Start, which advances the tree
+// one bounded batch at a time, holding the chain's insert lock for the
+// duration of each batch. The build owns the tree until it latches
+// (ready). The node's own tree latches only at the chain frontier and
+// only once StateRootSpork is active there; before that UpdateStateTree
+// does nothing, TruncateStateTreeTo mirrors that split for reorgs, and
+// the build polls to keep the tree at the chain frontier. The insert
+// that activates the spork runs the build once synchronously
+// (catchUpAtActivation), so a node whose tree is near the frontier
+// latches before the next momentum needs it. After the latch
+// UpdateStateTree is the tree's sole writer, folding one momentum per
+// call. The root is only produced/enforced once the spork is active
+// (worker + verifier), not here. stateTreeRetentionMargin is kept
+// beyond the reorg window so a pruned node can still serve recent
+// proofs, comfortably past an off-chain challenge window (≈
+// MomentumsPerEpoch). ~2 days at 10s momentums. The reorg-safety floor
+// is GetRollbackCacheSize(); this is added on top.
 const stateTreeRetentionMargin = uint64(17280)
 
 // stateTreeBuildBulkBatchSize is the maximum number of momentum patches one build batch merges
@@ -85,11 +95,24 @@ const stateTreeBuildBatchBudget = time.Second
 // queued on the insert lock are served before the next batch takes it.
 const stateTreeBuildBatchPause = 10 * time.Millisecond
 
-// ErrStateTreeNotReady is returned by the tree's read methods (ComputeStateRoot, StateRoot,
-// GetProof) before the build has reached the chain frontier. While not ready, the read methods
-// fail closed, the producer does not stamp v3, and the verifier cannot check a v3 root, so once
-// StateRootSpork activates the node stops advancing until the build completes.
-var ErrStateTreeNotReady = errors.New("state tree: not yet built to the chain frontier")
+// ErrStateTreeNotReady is returned by the tree's read methods
+// (ComputeStateRoot, StateRoot, GetProof) until the tree has latched:
+// it has reached the chain frontier and, for the node's own tree,
+// StateRootSpork is active at that frontier. While not ready, the read
+// methods fail closed, the producer does not stamp v3, and the verifier
+// cannot check a v3 root, so once StateRootSpork activates the node
+// stops advancing until the build latches.
+var ErrStateTreeNotReady = errors.New("state tree: not ready (not yet built to the chain frontier, or the state-root spork is not active)")
+
+// stateTreeBuildIdlePause is how long the background build waits
+// between batches while the tree is at the chain frontier and has not
+// latched, because the state-root spork is not active yet.
+const stateTreeBuildIdlePause = time.Second
+
+// errStateTreeIncorrect is returned when the tree's persisted frontier
+// is not on this chain.
+var errStateTreeIncorrect = errors.New("the state tree's state is incorrect. " +
+	"You can fix the problem by removing the state-tree database manually.")
 
 type stateTree struct {
 	dir               string
@@ -99,15 +122,29 @@ type stateTree struct {
 	log               log15.Logger
 	changes           sync.Mutex
 
-	// ready latches true once the build reaches the chain frontier. It is read by
-	// ComputeStateRoot/StateRoot/GetProof without holding changes, so it's a separate atomic
-	// rather than being guarded by that mutex.
+	// ready latches true once the tree is at the chain frontier and,
+	// for the node's own tree (awaitSpork), StateRootSpork is active
+	// there. It is read by ComputeStateRoot/StateRoot/GetProof without
+	// holding changes, so it's a separate atomic rather than being
+	// guarded by that mutex.
 	ready atomic.Bool
 
-	// ancestryChecked guards the below-frontier ancestry check in catchUp so it runs at most once
-	// per stateTree instance (the first catchUp call after open), not on every batch of a
-	// background build. Always accessed under changes.
+	// ancestryChecked records that the below-frontier ancestry check in
+	// catchUp has passed (or did not apply) on this stateTree instance,
+	// so later batches skip it. Always accessed under changes.
 	ancestryChecked bool
+
+	// awaitSpork marks the node's own tree: it latches only once
+	// StateRootSpork is active at the chain frontier. Set by NewChain
+	// before the tree is shared; cleared only by
+	// LatchStateTreeAtFrontier. Read and written under changes.
+	awaitSpork bool
+
+	// buildErr is the first catchUp error, or a truncate failure while
+	// the build owns the node's own tree. catchUp returns it from then
+	// on, so a stopped build is never retried. Read and written under
+	// changes.
+	buildErr error
 
 	ldb  *leveldb.DB
 	tree *trie.NodeTree
@@ -207,6 +244,17 @@ func (s *stateTree) Init(chainManager db.Manager, momentumStore store.Momentum) 
 	s.changes.Lock()
 	defer s.changes.Unlock()
 
+	if s.awaitSpork {
+		// Before the spork the build owns every tree check and fold.
+		active, err := momentumStore.IsSporkActive(types.StateRootSpork)
+		if err != nil {
+			return err
+		}
+		if !active {
+			return nil
+		}
+	}
+
 	frontierDB := chainManager.Frontier()
 	if frontierDB == nil {
 		return errors.Errorf("can't initialize state tree: chain db is stopped")
@@ -225,12 +273,14 @@ func (s *stateTree) Init(chainManager db.Manager, momentumStore store.Momentum) 
 	}
 
 	_, err := s.catchUp(chainManager, momentumStore, 0, 0)
-	return err
+	return s.withCorruptHint(err)
 }
 
-// StateTreeReady reports whether the build has reached the chain frontier. Before it does,
-// ComputeStateRoot/StateRoot/GetProof fail closed with ErrStateTreeNotReady, and the producer
-// must not stamp or enforce v3.
+// StateTreeReady reports whether the tree has latched: it is at the
+// chain frontier and, for the node's own tree, StateRootSpork is active
+// there. Before that, ComputeStateRoot/StateRoot/GetProof fail closed
+// with ErrStateTreeNotReady, and the producer must not stamp or enforce
+// v3.
 func (s *stateTree) StateTreeReady() bool {
 	return s.ready.Load()
 }
@@ -248,14 +298,27 @@ func (s *stateTree) tailStart(treeFrontierHeight, chainFrontierHeight uint64) ui
 	return tailStart
 }
 
-// catchUp advances the tree at most one batch toward the chain frontier and latches ready once the
-// tree frontier equals the live chain frontier in height AND hash. bulkLimit/tailLimit of 0 mean
-// "no bound" — the whole remaining gap in one call, no time budget — used by the startup and
-// offline builds. A bounded call performs either a bulk sub-range or a tail sub-range, never both.
+// catchUp advances the tree at most one batch toward the chain frontier
+// and latches ready once the tree frontier equals the live chain
+// frontier in height AND hash (and, for the node's own tree,
+// StateRootSpork is active there). Any error is recorded in buildErr
+// and returned by every later call on this tree. bulkLimit/tailLimit of
+// 0 mean "no bound": the whole remaining gap in one call, no time
+// budget, used by the startup and offline builds. A bounded call
+// performs either a bulk sub-range or a tail sub-range, never both.
 //
-// The caller must hold s.changes for the whole call and, whenever the chain is live, the chain's
-// insert lock around it.
-func (s *stateTree) catchUp(chainManager db.Manager, momentumStore store.Momentum, bulkLimit, tailLimit uint64) (bool, error) {
+// The caller must hold s.changes for the whole call and, whenever the
+// chain is live, the chain's insert lock around it.
+func (s *stateTree) catchUp(chainManager db.Manager, momentumStore store.Momentum, bulkLimit, tailLimit uint64) (done bool, err error) {
+	if s.buildErr != nil {
+		return false, s.buildErr
+	}
+	defer func() {
+		if err != nil {
+			s.buildErr = err
+		}
+	}()
+
 	frontierDB := chainManager.Frontier()
 	if frontierDB == nil {
 		return false, errors.Errorf("can't build state tree: chain db is stopped")
@@ -264,7 +327,6 @@ func (s *stateTree) catchUp(chainManager db.Manager, momentumStore store.Momentu
 	treeFrontier := s.tree.FrontierIdentifier()
 
 	if !s.ancestryChecked {
-		s.ancestryChecked = true
 		if treeFrontier.Height > 0 && treeFrontier.Height < chainFrontier.Height {
 			// A resumed tree whose frontier sits below the chain frontier is about to be folded
 			// forward. Confirm its persisted frontier is actually on this chain before doing so —
@@ -275,10 +337,10 @@ func (s *stateTree) catchUp(chainManager db.Manager, momentumStore store.Momentu
 				return false, err
 			}
 			if ancestor == nil || ancestor.Identifier() != treeFrontier {
-				return false, errors.Errorf("the state tree's state is incorrect. " +
-					"You can fix the problem by removing the state-tree database manually.")
+				return false, errStateTreeIncorrect
 			}
 		}
+		s.ancestryChecked = true
 	}
 
 	if treeFrontier.Height >= chainFrontier.Height {
@@ -287,11 +349,9 @@ func (s *stateTree) catchUp(chainManager db.Manager, momentumStore store.Momentu
 				return false, err
 			}
 		} else if treeFrontier.Hash != chainFrontier.Hash {
-			return false, errors.Errorf("the state tree's state is incorrect. " +
-				"You can fix the problem by removing the state-tree database manually.")
+			return false, errStateTreeIncorrect
 		}
-		s.ready.Store(true)
-		return true, nil
+		return s.latch(momentumStore)
 	}
 
 	var deadline time.Time // zero => unbounded call, no time budget
@@ -331,10 +391,79 @@ func (s *stateTree) catchUp(chainManager db.Manager, momentumStore store.Momentu
 	}
 
 	if s.tree.FrontierIdentifier() == chainFrontier {
-		s.ready.Store(true)
-		return true, nil
+		return s.latch(momentumStore)
 	}
 	return false, nil
+}
+
+// latch is the only place ready is set. It reports whether the tree is
+// ready: the node's own tree latches only while StateRootSpork is
+// active at the chain frontier. The caller holds s.changes and has
+// checked that the tree frontier equals the chain frontier.
+func (s *stateTree) latch(momentumStore store.Momentum) (bool, error) {
+	if s.ready.Load() {
+		return true, nil
+	}
+	if s.awaitSpork {
+		active, err := momentumStore.IsSporkActive(types.StateRootSpork)
+		if err != nil {
+			return false, err
+		}
+		if !active {
+			return false, nil
+		}
+	}
+	s.ready.Store(true)
+	return true, nil
+}
+
+// withCorruptHint returns err unchanged unless it is trie.ErrCorrupt,
+// which it wraps with the directory and the remedy. nil stays nil.
+func (s *stateTree) withCorruptHint(err error) error {
+	if !errors.Is(err, trie.ErrCorrupt) {
+		return err
+	}
+	return fmt.Errorf("state-tree directory %s is corrupt; stop the node and delete the directory, and the node rebuilds the state tree from the chain: %w", s.dir, err)
+}
+
+// catchUpAtActivation runs the build synchronously for up to one batch
+// budget after a committed momentum once StateRootSpork is active. The
+// caller holds the insert lock. It lets a node whose tree is near the
+// frontier latch inside the insert that activates the spork, so the
+// next momentum finds the tree ready; a larger gap stays with the
+// background build; a stopped build is reported, never retried.
+func (s *stateTree) catchUpAtActivation(chainManager db.Manager, momentumStore store.Momentum) {
+	if s.ready.Load() || momentumStore == nil {
+		return
+	}
+	s.changes.Lock()
+	defer s.changes.Unlock()
+	if !s.awaitSpork {
+		return
+	}
+	active, err := momentumStore.IsSporkActive(types.StateRootSpork)
+	if err != nil {
+		s.log.Error("can't read the state-root spork after a momentum insert", "reason", err)
+		return
+	}
+	if !active {
+		return
+	}
+	deadline := time.Now().Add(stateTreeBuildBatchBudget)
+	for {
+		done, err := s.catchUp(chainManager, momentumStore, s.bulkBatchSize(), stateTreeBuildTailBatchSize)
+		if err != nil {
+			s.log.Error("state-tree catch-up at the state-root spork failed; the tree stays not ready", "reason", s.withCorruptHint(err), "dir", s.dir)
+			return
+		}
+		if done {
+			return
+		}
+		if time.Now().After(deadline) {
+			s.log.Warn("state-root spork is active and the state tree is behind the chain frontier; the background build continues, and this node accepts no further momentum until the tree latches", "tree-frontier", s.tree.FrontierIdentifier(), "chain-frontier", momentumStore.Identifier())
+			return
+		}
+	}
 }
 
 // accumulateRange merges the patches of [from..to] into one staged set and commits them as the
@@ -418,6 +547,10 @@ func (s *stateTree) prune() error {
 	return s.tree.Prune(frontier - retention)
 }
 
+// UpdateStateTree folds one momentum while the tree is ready and does
+// nothing before. An error means the tree is unchanged; a prune failure
+// is logged, not returned, because the next prune covers every version
+// the skipped one would have deleted.
 func (s *stateTree) UpdateStateTree(insertLocker sync.Locker, detailed *nom.DetailedMomentum, changes db.Patch) error {
 	if insertLocker == nil {
 		return errors.Errorf("insertLocker can't be nil")
@@ -430,22 +563,20 @@ func (s *stateTree) UpdateStateTree(insertLocker sync.Locker, detailed *nom.Deta
 
 	identifier := detailed.Momentum.Identifier()
 	frontier := s.tree.FrontierIdentifier()
-	if identifier.Height != frontier.Height+1 {
-		if !s.ready.Load() {
-			// Already folded, or the build has not reached this height yet — it owns every height
-			// up to the chain frontier while it runs. Folding out of order would duplicate a
-			// version or build on the wrong base.
-			s.log.Debug("skipping state-tree update while the build owns the tree", "momentum", identifier, "tree-frontier", frontier)
-			return nil
-		}
-		// Ready: fall through and let the commit report the out-of-order fold.
-	} else if detailed.Momentum.Previous() != frontier {
+	if !s.ready.Load() {
+		s.log.Debug("skipping state-tree update while the build owns the tree", "momentum", identifier, "tree-frontier", frontier)
+		return nil
+	}
+	if identifier.Height == frontier.Height+1 && detailed.Momentum.Previous() != frontier {
 		return errors.Errorf("can't fold %v into the state tree. It does not build on the tree frontier %v", identifier, frontier)
 	}
 	if err := s.fold(identifier, changes); err != nil {
-		return err
+		return s.withCorruptHint(err)
 	}
-	return s.prune()
+	if err := s.prune(); err != nil {
+		s.log.Error("state-tree prune failed; the next fold retries it", "reason", s.withCorruptHint(err), "momentum", identifier)
+	}
+	return nil
 }
 
 func (s *stateTree) TruncateStateTreeTo(insertLocker sync.Locker, identifier types.HashHeight) error {
@@ -454,13 +585,26 @@ func (s *stateTree) TruncateStateTreeTo(insertLocker sync.Locker, identifier typ
 	}
 	s.changes.Lock()
 	defer s.changes.Unlock()
-	if !s.ready.Load() && identifier.Height >= s.tree.FrontierIdentifier().Height {
-		// Nothing above the target is committed: the build has not reached this height, or the
-		// fold being undone was skipped.
-		s.log.Debug("skipping state-tree truncate while the build owns the tree", "target", identifier, "tree-frontier", s.tree.FrontierIdentifier())
+	frontier := s.tree.FrontierIdentifier()
+	if !s.ready.Load() {
+		if identifier.Height >= frontier.Height {
+			// Nothing above the target is committed: the build has not
+			// reached this height, or the fold being undone was
+			// skipped.
+			s.log.Debug("skipping state-tree truncate while the build owns the tree", "target", identifier, "tree-frontier", frontier)
+			return nil
+		}
+		err := s.rollbackTo(identifier)
+		if err == nil || !s.awaitSpork {
+			return s.withCorruptHint(err)
+		}
+		// The build must not fold onto the old branch, and a failed
+		// truncate must not stop the node.
+		s.buildErr = err
+		s.log.Error("state-tree truncate failed while the build owns the tree; the build stops and the tree stays not ready", "reason", s.withCorruptHint(err), "target", identifier)
 		return nil
 	}
-	return s.rollbackTo(identifier)
+	return s.withCorruptHint(s.rollbackTo(identifier))
 }
 
 // rollbackTo truncates every version above identifier. The caller must hold s.changes.
@@ -507,7 +651,7 @@ func (s *stateTree) ComputeStateRoot(previous types.HashHeight, changes db.Patch
 
 	root, err := s.tree.ComputeRoot(previous, changes)
 	if err != nil {
-		return types.Hash{}, err
+		return types.Hash{}, s.withCorruptHint(err)
 	}
 
 	s.rootCacheMu.Lock()
@@ -537,10 +681,13 @@ func (s *stateTree) buildBatch(c *chain) (bool, error) {
 	return s.catchUp(c.chainManager, momentumStore, s.bulkBatchSize(), stateTreeBuildTailBatchSize)
 }
 
-// runBuild is the background build goroutine body. It never retries on error: an error here is a
-// dead end (leveldb failure, a missing momentum, a stopped db), not something a backoff loop
-// fixes, and a silent retry would hide a failing disk. The node is left permanently not-ready
-// until restart.
+// runBuild is the background build goroutine body. It never retries on
+// error: an error here is a dead end (leveldb failure, a missing
+// momentum, a stopped db), not something a backoff loop fixes, and a
+// silent retry would hide a failing disk. The node is left permanently
+// not-ready until restart. While the tree is at the chain frontier and
+// the state-root spork is not active, it polls once per
+// stateTreeBuildIdlePause.
 func (s *stateTree) runBuild(c *chain) {
 	for {
 		select {
@@ -553,15 +700,23 @@ func (s *stateTree) runBuild(c *chain) {
 		fromHeight := s.tree.FrontierIdentifier().Height
 		done, err := s.buildBatch(c)
 		if err != nil {
-			s.log.Error("background state-tree build stopped", "reason", err)
-			fmt.Printf("===== Error =====\n")
-			fmt.Printf("The background state-tree build stopped: %v\n", err)
-			fmt.Printf("znnd keeps running without a state tree: state-root RPCs are unavailable, and this node will not accept new momentums once the state-root spork activates.\n")
-			fmt.Printf("Restarting znnd resumes the build from the persisted frontier.\n")
+			reason := s.withCorruptHint(err)
+			s.log.Error("background state-tree build stopped", "reason", reason)
+			printBuildStopped(os.Stdout, err, reason)
 			return
 		}
-		s.log.Info("state-tree build batch", "from", fromHeight+1, "to", s.tree.FrontierIdentifier().Height, "elapsed", time.Since(started))
+		pause := stateTreeBuildBatchPause
+		switch advanced := s.tree.FrontierIdentifier().Height - fromHeight; {
+		case done:
+		case advanced == 0:
+			pause = stateTreeBuildIdlePause
+		case advanced == 1:
+			s.log.Debug("state-tree build batch", "from", fromHeight+1, "to", s.tree.FrontierIdentifier().Height, "elapsed", time.Since(started))
+		default:
+			s.log.Info("state-tree build batch", "from", fromHeight+1, "to", s.tree.FrontierIdentifier().Height, "elapsed", time.Since(started))
+		}
 		if done {
+			s.log.Info("state-tree build batch", "from", fromHeight+1, "to", s.tree.FrontierIdentifier().Height, "elapsed", time.Since(started))
 			s.log.Info("state tree reached the chain frontier", "frontier", s.tree.FrontierIdentifier())
 			return
 		}
@@ -569,8 +724,21 @@ func (s *stateTree) runBuild(c *chain) {
 		select {
 		case <-s.quit:
 			return
-		case <-time.After(stateTreeBuildBatchPause):
+		case <-time.After(pause):
 		}
+	}
+}
+
+// printBuildStopped writes the operator message for a stopped build.
+// The restart line is left out when a restart cannot help: a corrupt
+// record or a tree that is not on this chain stays that way until the
+// operator deletes the directory.
+func printBuildStopped(w io.Writer, err, reason error) {
+	fmt.Fprintf(w, "===== Error =====\n")
+	fmt.Fprintf(w, "The background state-tree build stopped: %v\n", reason)
+	fmt.Fprintf(w, "znnd keeps running without a state tree: state-root RPCs are unavailable, and this node will not accept new momentums once the state-root spork activates.\n")
+	if !errors.Is(err, trie.ErrCorrupt) && !errors.Is(err, errStateTreeIncorrect) {
+		fmt.Fprintf(w, "Restarting znnd resumes the build from the persisted frontier.\n")
 	}
 }
 
@@ -749,9 +917,43 @@ func (b *StateTreeBuild) Stop() error {
 	return b.st.stop()
 }
 
-// RestartStateTreeBuild clears the readiness latch and runs the production background build
-// against the chain's own state tree again. Exported only so tests can leave a live node's tree
-// behind its chain frontier and exercise the build against real inserts; not used in production.
+// LatchStateTreeAtFrontier catches the chain's own state tree up to the
+// chain frontier, latches it without waiting for StateRootSpork, and
+// waits for the background build to exit. Exported only so tests can
+// exercise the inline-folding tree on a chain without the state-root
+// spork; not used in production.
+func LatchStateTreeAtFrontier(c Chain) error {
+	ch := c.(*chain)
+	insert := ch.AcquireInsert("test: latch the state tree at the frontier")
+	st := ch.stateTree
+	st.changes.Lock()
+	st.awaitSpork = false
+	var err error
+	for {
+		var done bool
+		done, err = st.catchUp(ch.chainManager, ch.GetFrontierMomentumStore(), 0, 0)
+		if err != nil || done {
+			break
+		}
+	}
+	exited := st.buildExited
+	st.changes.Unlock()
+	insert.Unlock()
+	if err != nil {
+		return err
+	}
+	if exited != nil {
+		<-exited
+	}
+	return nil
+}
+
+// RestartStateTreeBuild clears the readiness latch and runs the
+// production background build against the chain's own state tree again.
+// Exported only so tests can leave a live node's tree behind its chain
+// frontier and exercise the build against real inserts; not used in
+// production. The previous build must have exited, as after
+// LatchStateTreeAtFrontier; otherwise the call blocks until it does.
 func RestartStateTreeBuild(c Chain) {
 	ch := c.(*chain)
 	ch.stateTree.ready.Store(false)
