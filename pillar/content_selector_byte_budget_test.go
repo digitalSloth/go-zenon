@@ -354,19 +354,21 @@ func TestContent_ByteBudget_MaxWidthFinalEncoding(t *testing.T) {
 	// header fields, populated Content from the selected blocks.
 	content := nom.NewMomentumContent(toCommit)
 	worstMom := &nom.Momentum{
-		Version:         2,
-		ChainIdentifier: ^uint64(0),
-		Hash:            types.Hash{0xff},
-		PreviousHash:    types.Hash{0xff},
-		Height:          ^uint64(0),
-		TimestampUnix:   ^uint64(0),
-		Data:            []byte{},
-		Content:         content,
-		ChangesHash:     types.Hash{0xff},
-		PublicKey:       make([]byte, 32),
-		Signature:       make([]byte, 64),
-		NextFusionPrice: ^uint64(0),
-		NextWorkPrice:   ^uint64(0),
+		Version:          nom.StateRootMomentumVersion,
+		ChainIdentifier:  ^uint64(0),
+		Hash:             types.Hash{0xff},
+		PreviousHash:     types.Hash{0xff},
+		Height:           ^uint64(0),
+		TimestampUnix:    ^uint64(0),
+		Data:             []byte{},
+		Content:          content,
+		ChangesHash:      types.Hash{0xff},
+		PublicKey:        make([]byte, 32),
+		Signature:        make([]byte, 64),
+		NextFusionPrice:  ^uint64(0),
+		NextWorkPrice:    ^uint64(0),
+		StateRoot:        types.Hash{0xff},
+		NextScheduleHash: types.Hash{0xff},
 	}
 	dm := &nom.DetailedMomentum{
 		Momentum:      worstMom,
@@ -1018,12 +1020,23 @@ func TestContent_ByteBudget_ListPrefixAllowanceCrossing(t *testing.T) {
 	// Stabilize ordering: the probe must sort after all setup blocks so that
 	// its rejection is caused by the cumulative byte budget, not by an
 	// early position in the priority order.  The selector breaks price ties
-	// by larger hash; verify the probe's hash is smaller than every setup
-	// block's hash (so it sorts last, not first).
-	for _, b := range blocks {
-		if bytes.Compare(probe.Hash.Bytes()[:], b.Hash.Bytes()[:]) > 0 {
-			t.Logf("WARNING: probe hash > setup block hash — probe may sort early; rejection assertion may not isolate the byte budget")
+	// by larger hash, so the probe's hash must be smaller than every setup
+	// block's hash.  The first Data byte varies the hash without changing
+	// the probe's size.
+	sortsLast := func() bool {
+		for _, b := range blocks {
+			if bytes.Compare(probe.Hash.Bytes()[:], b.Hash.Bytes()[:]) > 0 {
+				return false
+			}
 		}
+		return true
+	}
+	for v := 0; !sortsLast() && v < 256; v++ {
+		probe.Data[0] = byte(v)
+		probe.Hash = probe.ComputeHash()
+	}
+	if !sortsLast() {
+		t.Fatal("no probe variant sorts after every setup block")
 	}
 
 	// Control: the probe alone (no setup blocks) must be admitted, proving

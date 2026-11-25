@@ -1,6 +1,7 @@
 package nom
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ethereum/go-ethereum/rlp"
@@ -72,6 +73,7 @@ func TestComputeHashV3IncludesStateRoot(t *testing.T) {
 		common.Uint64ToBytes(m.NextFusionPrice),
 		common.Uint64ToBytes(m.NextWorkPrice),
 		m.StateRoot.Bytes(),
+		m.NextScheduleHash.Bytes(),
 	))
 	if got := m.ComputeHash(); got != expected {
 		t.Fatalf("v3 ComputeHash = %v, want %v", got, expected)
@@ -192,5 +194,112 @@ func TestMomentumVectorsV1V2(t *testing.T) {
 				t.Errorf("v%d %s = %s, want %s", v.version, names[i], got[i], want[i])
 			}
 		}
+	}
+}
+
+// TestComputeHashV3IncludesNextScheduleHash confirms v3 appends
+// NextScheduleHash after StateRoot, and that lower versions ignore it.
+func TestComputeHashV3IncludesNextScheduleHash(t *testing.T) {
+	m := sampleMomentum(3)
+	m.StateRoot = types.NewHash([]byte("root"))
+	m.NextScheduleHash = types.NewHash([]byte("schedule"))
+
+	v2Preimage := common.JoinBytes(
+		common.Uint64ToBytes(m.Version),
+		common.Uint64ToBytes(m.ChainIdentifier),
+		m.PreviousHash.Bytes(),
+		common.Uint64ToBytes(m.Height),
+		common.Uint64ToBytes(m.TimestampUnix),
+		types.NewHash(m.Data).Bytes(),
+		m.Content.Hash().Bytes(),
+		m.ChangesHash.Bytes(),
+		common.Uint64ToBytes(m.NextFusionPrice),
+		common.Uint64ToBytes(m.NextWorkPrice),
+	)
+	expected := types.NewHash(common.JoinBytes(v2Preimage, m.StateRoot.Bytes(), m.NextScheduleHash.Bytes()))
+	if got := m.ComputeHash(); got != expected {
+		t.Fatalf("v3 ComputeHash = %v, want %v", got, expected)
+	}
+
+	before := m.ComputeHash()
+	m.NextScheduleHash = types.NewHash([]byte("other"))
+	if m.ComputeHash() == before {
+		t.Fatalf("v3 hash did not change with NextScheduleHash")
+	}
+
+	for _, version := range []uint64{1, 2} {
+		sample := sampleMomentum(version)
+		want := sample.ComputeHash()
+		sample.NextScheduleHash = types.NewHash([]byte("schedule"))
+		if got := sample.ComputeHash(); got != want {
+			t.Fatalf("v%d hash changed when NextScheduleHash was set", version)
+		}
+	}
+}
+
+func TestNextScheduleHashRoundTrips(t *testing.T) {
+	v3 := sampleMomentum(3)
+	v3.StateRoot = types.NewHash([]byte("root"))
+	v3.NextScheduleHash = types.NewHash([]byte("schedule"))
+	v3.Hash = v3.ComputeHash()
+
+	data, err := v3.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fromProto, err := DeserializeMomentum(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fromProto.NextScheduleHash != v3.NextScheduleHash {
+		t.Fatalf("proto round-trip NextScheduleHash = %v, want %v", fromProto.NextScheduleHash, v3.NextScheduleHash)
+	}
+
+	encoded, err := rlp.EncodeToBytes(v3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fromRLP Momentum
+	if err := rlp.DecodeBytes(encoded, &fromRLP); err != nil {
+		t.Fatal(err)
+	}
+	if fromRLP.NextScheduleHash != v3.NextScheduleHash || fromRLP.StateRoot != v3.StateRoot {
+		t.Fatalf("rlp round-trip changed StateRoot or NextScheduleHash")
+	}
+
+	v2 := sampleMomentum(2)
+	if len(v2.Proto().NextScheduleHash) != 0 {
+		t.Fatalf("v2 Proto emitted a NextScheduleHash field")
+	}
+	v2Data, err := v2.Serialize()
+	if err != nil {
+		t.Fatal(err)
+	}
+	v2Decoded, err := DeserializeMomentum(v2Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !v2Decoded.NextScheduleHash.IsZero() {
+		t.Fatalf("v2 momentum decoded with non-zero NextScheduleHash")
+	}
+}
+
+func TestDeProtoMomentumRejectsMalformedNextScheduleHash(t *testing.T) {
+	m := sampleMomentum(3)
+	m.Hash = m.ComputeHash()
+	for _, size := range []int{31, 33} {
+		pb := m.Proto()
+		pb.NextScheduleHash = make([]byte, size)
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Fatalf("DeProtoMomentum panicked on a %d-byte field: %v", size, r)
+				}
+			}()
+			_, err := DeProtoMomentum(pb)
+			if err == nil || !strings.Contains(err.Error(), "next schedule hash") {
+				t.Fatalf("%d-byte field: err = %v, want one naming the next schedule hash", size, err)
+			}
+		}()
 	}
 }

@@ -51,4 +51,5 @@ message MomentumProto {
   uint64 nextFusionPrice = 12;
   uint64 nextWorkPrice = 13;
   bytes stateRoot = 14;
+  bytes nextScheduleHash = 15;
 }

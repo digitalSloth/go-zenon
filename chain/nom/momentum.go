@@ -7,7 +7,6 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
-	"github.com/zenon-network/go-zenon/common"
 	"github.com/zenon-network/go-zenon/common/db"
 	"github.com/zenon-network/go-zenon/common/types"
 )
@@ -53,7 +52,10 @@ func (t *MomentumTransaction) StealChanges() db.Patch {
 // block-producing Ed25519 key. From the Dynamic Plasma spork,
 // momentums carry Version 2 and publish NextFusionPrice and
 // NextWorkPrice, the plasma prices every block confirmed by the next
-// momentum must meet; both fields are hashed when present.
+// momentum must meet; both fields are hashed when present. From the
+// State Root spork, momentums carry Version 3 and also publish
+// StateRoot and NextScheduleHash, the hash of the next tick's
+// ProducerSchedule; both are hashed.
 type Momentum struct {
 	Version         uint64 `json:"version"`
 	ChainIdentifier uint64 `json:"chainIdentifier"`
@@ -77,7 +79,8 @@ type Momentum struct {
 	NextFusionPrice uint64 `json:"nextFusionPrice" rlp:"optional"` // NextFusionPrice was added with the Dynamic Plasma spork
 	NextWorkPrice   uint64 `json:"nextWorkPrice" rlp:"optional"`   // NextWorkPrice was added with the Dynamic Plasma spork
 
-	StateRoot types.Hash `json:"stateRoot" rlp:"optional"` // StateRoot was added with the State Root spork; included in hash from version 3
+	StateRoot        types.Hash `json:"stateRoot" rlp:"optional"`        // StateRoot was added with the State Root spork; included in hash from version 3
+	NextScheduleHash types.Hash `json:"nextScheduleHash" rlp:"optional"` // hash of the next tick's ProducerSchedule; included in hash from version 3
 }
 
 // DetailedMomentum pairs a momentum with the full account blocks it
@@ -89,46 +92,11 @@ type DetailedMomentum struct {
 	AccountBlocks []*AccountBlock `json:"accountBlocks"`
 }
 
-// ComputeHash recomputes the momentum hash: a SHA3-256 digest over the
-// following fields, in order, with uint64s encoded big-endian:
-//   - Version
-//   - ChainIdentifier
-//   - PreviousHash
-//   - Height
-//   - TimestampUnix
-//   - the SHA3-256 hash of Data
-//   - the hash of Content
-//   - ChangesHash
-//   - NextFusionPrice and NextWorkPrice, in that order, only when
-//     Version is at least DynamicPlasmaMomentumVersion
-//
-// PublicKey and Signature are not covered. It neither reads nor
-// writes m.Hash.
+// ComputeHash returns the hash of the momentum's signed header;
+// SignedMomentumHeader.ComputeHash defines the preimage. It neither
+// reads nor writes m.Hash.
 func (m *Momentum) ComputeHash() types.Hash {
-	bytes := common.JoinBytes(
-		common.Uint64ToBytes(m.Version),
-		common.Uint64ToBytes(m.ChainIdentifier),
-		m.PreviousHash.Bytes(),
-		common.Uint64ToBytes(m.Height),
-		common.Uint64ToBytes(m.TimestampUnix),
-		types.NewHash(m.Data).Bytes(),
-		m.Content.Hash().Bytes(),
-		m.ChangesHash.Bytes(),
-	)
-	if m.Version >= DynamicPlasmaMomentumVersion {
-		bytes = common.JoinBytes(
-			bytes,
-			common.Uint64ToBytes(m.NextFusionPrice),
-			common.Uint64ToBytes(m.NextWorkPrice),
-		)
-	}
-	if m.Version >= StateRootMomentumVersion {
-		// StateRoot is already a 32-byte hash, appended raw (unlike Data, which is
-		// wrapped in NewHash). Appended after the v2 price bytes, so v2 momentums hash
-		// exactly as before this field existed (backward-compatible by construction).
-		bytes = common.JoinBytes(bytes, m.StateRoot.Bytes())
-	}
-	return types.NewHash(bytes)
+	return m.SignedHeader().ComputeHash()
 }
 
 // Identifier returns the momentum's hash-height, which also names the
@@ -198,6 +166,10 @@ func (m *Momentum) Proto() *MomentumProto {
 	if !m.StateRoot.IsZero() {
 		pb.StateRoot = m.StateRoot.Bytes()
 	}
+	// NextScheduleHash is emitted on the same terms as StateRoot.
+	if !m.NextScheduleHash.IsZero() {
+		pb.NextScheduleHash = m.NextScheduleHash.Bytes()
+	}
 	return pb
 }
 
@@ -244,6 +216,13 @@ func DeProtoMomentum(pb *MomentumProto) (*Momentum, error) {
 	// to the zero hash rather than DeProtoHash, which requires exactly 32 bytes.
 	if len(pb.StateRoot) != 0 {
 		m.StateRoot = types.BytesToHashPanic(pb.StateRoot)
+	}
+	if len(pb.NextScheduleHash) != 0 {
+		nextScheduleHash, err := types.BytesToHash(pb.NextScheduleHash)
+		if err != nil {
+			return nil, fmt.Errorf("invalid next schedule hash: %w", err)
+		}
+		m.NextScheduleHash = nextScheduleHash
 	}
 	m.EnsureCache()
 	return m, nil

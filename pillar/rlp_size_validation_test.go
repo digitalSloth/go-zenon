@@ -34,6 +34,19 @@ func TestContent_ByteBudget_MomentumHeaderSize(t *testing.T) {
 		NextFusionPrice: 1000000,
 		NextWorkPrice:   500000,
 	}
+	realV3 := *realM
+	realV3.Version = nom.StateRootMomentumVersion
+	realV3.StateRoot = types.Hash{10, 11, 12}
+	realV3.NextScheduleHash = types.Hash{13, 14, 15}
+	for _, m := range []*nom.Momentum{realM, &realV3} {
+		encoded, err := rlp.EncodeToBytes(m)
+		if err != nil {
+			t.Fatalf("RLP encode failed: %v", err)
+		}
+		if len(encoded) > worstCase {
+			t.Errorf("version %d header (%d) exceeds worst-case estimate (%d)", m.Version, len(encoded), worstCase)
+		}
+	}
 	realEncoded, err := rlp.EncodeToBytes(realM)
 	if err != nil {
 		t.Fatalf("RLP encode failed: %v", err)

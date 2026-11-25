@@ -38,7 +38,7 @@ import (
 // with the momentum without being covered by its hash.
 func checkUnhashedFields(m *nom.Momentum) error {
 	if m.Version < nom.DynamicPlasmaMomentumVersion && (m.NextFusionPrice != 0 || m.NextWorkPrice != 0) ||
-		m.Version < nom.StateRootMomentumVersion && !m.StateRoot.IsZero() {
+		m.Version < nom.StateRootMomentumVersion && (!m.StateRoot.IsZero() || !m.NextScheduleHash.IsZero()) {
 		return fmt.Errorf("momentum %v sets a field outside the momentum hash for version %d", m.Hash, m.Version)
 	}
 	return nil
