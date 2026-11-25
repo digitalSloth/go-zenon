@@ -156,3 +156,41 @@ func TestRLPRoundTrip(t *testing.T) {
 		t.Fatalf("rlp v2 StateRoot should be zero, got %v", decoded2.StateRoot)
 	}
 }
+
+// TestMomentumVectorsV1V2 pins the hash and wire digests of the sample
+// version-1 and version-2 momentums. These are the version-1 and
+// version-2 hash and wire vectors and must never change.
+func TestMomentumVectorsV1V2(t *testing.T) {
+	vectors := []struct {
+		version   uint64
+		hash      string
+		rlpDigest string
+		pbDigest  string
+	}{
+		{1, "572e23440cbe13bfe27ced3995648f02e8e1ed2ea50ec83119311903b8bc5efb", "d0c1cd8368fc058d5716abd8b05c236c1b6e41a5d263f86985ebb20eb4dfb195", "f167061c99d42cd7516bd881a0a4a2689e1be7bd525c85ee89b26f34bd36ce16"},
+		{2, "f110db279dcb005ff3bacb0a559badee8988b42ae9bd90420d67ad1d997c637a", "8fded83fb3cc0af5984a576b0437607b1cdbcf1f8e04cf0af4f3e19161498916", "f299627c6f2d0944985e2aed06c17419c045c37ce96f5b0c7391351aa79513da"},
+	}
+	for _, v := range vectors {
+		m := sampleMomentum(v.version)
+		rlpBytes, err := rlp.EncodeToBytes(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pbBytes, err := m.Serialize()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := []string{
+			m.ComputeHash().String(),
+			types.NewHash(rlpBytes).String(),
+			types.NewHash(pbBytes).String(),
+		}
+		want := []string{v.hash, v.rlpDigest, v.pbDigest}
+		names := []string{"ComputeHash", "RLP digest", "protobuf digest"}
+		for i := range got {
+			if got[i] != want[i] {
+				t.Errorf("v%d %s = %s, want %s", v.version, names[i], got[i], want[i])
+			}
+		}
+	}
+}
