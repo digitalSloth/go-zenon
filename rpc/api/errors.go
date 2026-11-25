@@ -19,14 +19,15 @@ var (
 	// other handler currently returns it.
 	ErrPageIndexParamTooBig = common.NewErrorWCode(-32000, "page-index parameter is too big")
 	// ErrCountParamTooBig is returned by the height-ranged ledger reads
-	// (GetAccountBlocksByHeight, GetMomentumsByHeight and
-	// GetDetailedMomentumsByHeight) when the count parameter exceeds
-	// RpcMaxCountSize (1024).
+	// (GetAccountBlocksByHeight, GetMomentumsByHeight,
+	// GetMomentumHeaders and GetDetailedMomentumsByHeight) when the
+	// count parameter exceeds RpcMaxCountSize (1024).
 	ErrCountParamTooBig = common.NewErrorWCode(-32000, "count parameter is too big")
 	// ErrHeightParamIsZero is returned by the height-ranged ledger
-	// reads (GetAccountBlocksByHeight and GetMomentumsByHeight, and
-	// through the latter GetDetailedMomentumsByHeight) when the height
-	// parameter is 0; account-chain and momentum heights are 1-based.
+	// reads (GetAccountBlocksByHeight, GetMomentumsByHeight and
+	// GetMomentumHeaders, and through GetMomentumsByHeight
+	// GetDetailedMomentumsByHeight) when the height parameter is 0;
+	// account-chain and momentum heights are 1-based.
 	ErrHeightParamIsZero = common.NewErrorWCode(-32000, "height parameter must be strictly greater than zero")
 	// ErrDetailedMomentumTooLarge is returned by
 	// LedgerApi.GetDetailedMomentumsByHeight when the first momentum of
@@ -63,4 +64,13 @@ var (
 	// proof read from the state tree does not verify against the
 	// StateRoot in the momentum header at that height.
 	ErrStateProofMismatch = common.NewErrorWCode(-32000, "state tree does not match the momentum header at this height")
+	// ErrScheduleNotCommitted is returned by
+	// LedgerApi.GetProducerSchedule for a momentum below version 3,
+	// which commits to no schedule.
+	ErrScheduleNotCommitted = common.NewErrorWCode(-32000, "momentum commits to no producer schedule before version 3")
+	// ErrScheduleMismatch is returned by
+	// LedgerApi.GetProducerSchedule when the stored schedule does not
+	// hash to the momentum's NextScheduleHash. A reorg during the call
+	// causes it; a retry answers.
+	ErrScheduleMismatch = common.NewErrorWCode(-32000, "stored producer schedule does not match the momentum")
 )
