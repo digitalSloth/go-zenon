@@ -82,6 +82,7 @@ func (mv *momentumVerifier) MomentumTransaction(transaction *nom.MomentumTransac
 	return (&momentumTransactionVerifier{
 		transaction:       transaction,
 		consensus:         mv.consensus,
+		schedule:          mv.consensus,
 		stateRoot:         mv.chain, // chain.Chain satisfies stateRootVerifier via StateTree
 		isStateRootActive: isStateRootActive,
 	}).all()
@@ -487,9 +488,17 @@ type stateRootVerifier interface {
 	ComputeStateRoot(previous types.HashHeight, changes db.Patch) (types.Hash, error)
 }
 
+// scheduleSource is the minimal handle the transaction verifier needs
+// to recompute the next tick's schedule. consensus.Consensus satisfies
+// it.
+type scheduleSource interface {
+	NextScheduleAt(previous types.HashHeight, timestamp time.Time) (*nom.ProducerSchedule, error)
+}
+
 type momentumTransactionVerifier struct {
 	transaction *nom.MomentumTransaction
 	consensus   consensus.Consensus
+	schedule    scheduleSource
 
 	stateRoot         stateRootVerifier
 	isStateRootActive bool
@@ -503,6 +512,9 @@ func (mv *momentumTransactionVerifier) all() error {
 		return err
 	}
 	if err := mv.producer(mv.transaction); err != nil {
+		return err
+	}
+	if err := mv.verifyNextScheduleHash(mv.transaction); err != nil {
 		return err
 	}
 	if err := mv.verifyStateRoot(mv.transaction); err != nil {
@@ -568,6 +580,25 @@ func (mv *momentumTransactionVerifier) verifyStateRoot(transaction *nom.Momentum
 	if expected != momentum.StateRoot {
 		log.Info("state-root differ", "expected", expected, "got-instead", momentum.StateRoot)
 		return ErrMStateRootInvalid
+	}
+	return nil
+}
+func (mv *momentumTransactionVerifier) verifyNextScheduleHash(transaction *nom.MomentumTransaction) error {
+	momentum := transaction.Momentum
+	if !mv.isStateRootActive {
+		// Before activation, NextScheduleHash must be empty, as StateRoot must be.
+		if !momentum.NextScheduleHash.IsZero() {
+			return ErrMNextScheduleHashMustBeZero
+		}
+		return nil
+	}
+	schedule, err := mv.schedule.NextScheduleAt(momentum.Previous(), time.Unix(int64(momentum.TimestampUnix), 0))
+	if err != nil {
+		return InternalError(err)
+	}
+	if expected := schedule.Hash(); expected != momentum.NextScheduleHash {
+		log.Info("next-schedule-hash differ", "expected", expected, "got-instead", momentum.NextScheduleHash)
+		return ErrMNextScheduleHashInvalid
 	}
 	return nil
 }

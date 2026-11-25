@@ -17,6 +17,9 @@ var (
 	// ErrElectionBeforeGenesis is returned when an election is
 	// requested for a time or tick before the genesis timestamp.
 	ErrElectionBeforeGenesis = errors.New("election time/tick before genesis timestamp")
+	// ErrScheduleNotStored is returned when no election is stored for
+	// the proof momentum of the requested tick.
+	ErrScheduleNotStored = errors.New("no election is stored for the proof momentum of the requested tick")
 )
 
 func getMomentumBeforeTime(momentumStore store.Momentum, t time.Time) (*nom.Momentum, error) {
@@ -186,6 +189,27 @@ func (em *electionManager) delegationsByTickAt(momentumStore store.Momentum, tic
 
 	return proofStore.ComputePillarDelegations()
 }
+
+// storedElectionByTickAt returns the election stored for the proof
+// momentum of tick on momentumStore's chain. It never computes an
+// election: a missing one returns ErrScheduleNotStored.
+func (em *electionManager) storedElectionByTickAt(momentumStore store.Momentum, tick uint64) (*storage.ElectionData, error) {
+	if momentumStore == nil {
+		return nil, errors.Errorf("no momentum store to read the stored election of tick %v from", tick)
+	}
+	proof, err := getMomentumBeforeTime(momentumStore, em.genProofTime(tick))
+	if err != nil {
+		return nil, err
+	}
+	data, err := em.db.GetElectionResultByHash(proof.Hash)
+	if err != nil {
+		return nil, err
+	}
+	if data == nil {
+		return nil, ErrScheduleNotStored
+	}
+	return data, nil
+}
 func (em *electionManager) genProofTime(tick uint64) time.Time {
 	if tick < 2 {
 		return em.GenesisTime.Add(time.Second)
@@ -238,11 +262,28 @@ func (em *electionManager) generateProducers(proofBlock *nom.Momentum) (*storage
 	return electionData, nil
 }
 
+// precomputeAtLastSlot computes, when block holds the last slot of
+// tick, the election block seeds: the one of tick + 2, whose hash
+// every momentum of tick + 1 commits to. The first producer of
+// tick + 1 then finds it stored instead of computing it before its
+// broadcast cutoff. When the last slot is empty, that election stays
+// cold until the first producer of tick + 1 computes it.
+func (em *electionManager) precomputeAtLastSlot(block *nom.Momentum, tick uint64) {
+	_, end := em.ToTime(tick)
+	if block.Timestamp.Add(time.Duration(em.BlockTime) * time.Second).Before(end) {
+		return
+	}
+	if _, err := em.generateProducers(block); err != nil {
+		em.log.Error("failed to precompute producers", "reason", err)
+	}
+}
+
 // InsertMomentum pre-computes electionData when a tick is completed
 func (em *electionManager) InsertMomentum(detailed *nom.DetailedMomentum) {
 	block := detailed.Momentum
 
 	tick := em.ToTick(*block.Timestamp)
+	em.precomputeAtLastSlot(block, tick)
 	if tick == 0 {
 		return
 	}

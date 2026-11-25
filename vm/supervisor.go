@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math/big"
 	"runtime/debug"
+	"time"
 
 	"github.com/pkg/errors"
 
@@ -478,12 +479,19 @@ func (s *Supervisor) packMomentum(context vm_context.MomentumVMContext, momentum
 		// From version 3, the producer records the state root (folded onto the parent tree,
 		// which is the frontier at production time) before hashing. Received momentums keep
 		// their producer-set StateRoot, which the verifier re-checks via ComputeStateRoot.
+		// The producer also records the hash of the next tick's schedule as the chain
+		// ending at the parent sees it.
 		if momentum.Version >= nom.StateRootMomentumVersion {
 			root, err := s.chain.ComputeStateRoot(momentum.Previous(), changes)
 			if err != nil {
 				return nil, err
 			}
 			momentum.StateRoot = root
+			schedule, err := s.consensus.NextScheduleAt(momentum.Previous(), time.Unix(int64(momentum.TimestampUnix), 0))
+			if err != nil {
+				return nil, err
+			}
+			momentum.NextScheduleHash = schedule.Hash()
 		}
 		momentum.ChangesHash = db.PatchHash(changes)
 		momentum.Hash = momentum.ComputeHash()

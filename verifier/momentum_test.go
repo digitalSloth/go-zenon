@@ -1,13 +1,19 @@
 package verifier
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
 	"testing"
+	"time"
+
+	"github.com/pkg/errors"
 
 	"github.com/zenon-network/go-zenon/chain"
 	"github.com/zenon-network/go-zenon/chain/nom"
 	"github.com/zenon-network/go-zenon/chain/store"
 	"github.com/zenon-network/go-zenon/common/db"
 	"github.com/zenon-network/go-zenon/common/types"
+	"github.com/zenon-network/go-zenon/consensus"
 	"github.com/zenon-network/go-zenon/dp"
 	"github.com/zenon-network/go-zenon/vm/embedded/definition"
 )
@@ -524,9 +530,11 @@ func TestAllRunsVerifyStateRootLast(t *testing.T) {
 	// so the cheap hash check fails first.
 
 	srv := &recordingStateRoot{root: types.NewHash([]byte("state-root"))}
+	schedule := &fakeSchedule{schedule: testSchedule()}
 	mv := &momentumTransactionVerifier{
 		transaction:       &nom.MomentumTransaction{Momentum: m, Changes: db.NewPatch()},
 		stateRoot:         srv,
+		schedule:          schedule,
 		isStateRootActive: true,
 	}
 
@@ -536,5 +544,146 @@ func TestAllRunsVerifyStateRootLast(t *testing.T) {
 	}
 	if srv.called {
 		t.Fatalf("all() invoked ComputeStateRoot before the cheap hash check failed")
+	}
+	if schedule.called {
+		t.Fatalf("all() asked for the schedule before the cheap hash check failed")
+	}
+}
+
+// fakeSchedule returns a fixed schedule or error and records its call.
+type fakeSchedule struct {
+	schedule *nom.ProducerSchedule
+	err      error
+
+	called    bool
+	previous  types.HashHeight
+	timestamp time.Time
+}
+
+func (f *fakeSchedule) NextScheduleAt(previous types.HashHeight, timestamp time.Time) (*nom.ProducerSchedule, error) {
+	f.called = true
+	f.previous = previous
+	f.timestamp = timestamp
+	return f.schedule, f.err
+}
+
+func testSchedule() *nom.ProducerSchedule {
+	return &nom.ProducerSchedule{Tick: 4, Producers: []types.Address{{1}, {2}, {3}}}
+}
+
+func newScheduleVerifier(active bool, source scheduleSource, m *nom.Momentum) *momentumTransactionVerifier {
+	return &momentumTransactionVerifier{
+		transaction:       &nom.MomentumTransaction{Momentum: m, Changes: db.NewPatch()},
+		schedule:          source,
+		isStateRootActive: active,
+	}
+}
+
+func TestVerifyNextScheduleHashInactive(t *testing.T) {
+	source := &fakeSchedule{schedule: testSchedule()}
+	m := &nom.Momentum{Version: 2, Height: 5}
+	v := newScheduleVerifier(false, source, m)
+	if err := v.verifyNextScheduleHash(v.transaction); err != nil {
+		t.Fatalf("inactive + zero field should pass, got %v", err)
+	}
+	if source.called {
+		t.Fatalf("inactive verification called the schedule source")
+	}
+
+	m.NextScheduleHash = types.NewHash([]byte("x"))
+	if err := v.verifyNextScheduleHash(v.transaction); err != ErrMNextScheduleHashMustBeZero {
+		t.Fatalf("inactive + non-zero field = %v, want ErrMNextScheduleHashMustBeZero", err)
+	}
+}
+
+func TestVerifyNextScheduleHashActive(t *testing.T) {
+	schedule := testSchedule()
+	m := &nom.Momentum{
+		Version:          3,
+		Height:           5,
+		PreviousHash:     types.NewHash([]byte("prev")),
+		TimestampUnix:    1700000000,
+		NextScheduleHash: schedule.Hash(),
+	}
+	source := &fakeSchedule{schedule: schedule}
+	v := newScheduleVerifier(true, source, m)
+	if err := v.verifyNextScheduleHash(v.transaction); err != nil {
+		t.Fatalf("active + matching hash should pass, got %v", err)
+	}
+	if !source.called || source.previous != m.Previous() || !source.timestamp.Equal(time.Unix(int64(m.TimestampUnix), 0)) {
+		t.Fatalf("source called with (%v, %v), want (%v, %v)", source.previous, source.timestamp, m.Previous(), time.Unix(int64(m.TimestampUnix), 0))
+	}
+
+	bad := *m
+	bad.NextScheduleHash = types.NewHash([]byte("wrong"))
+	vb := newScheduleVerifier(true, &fakeSchedule{schedule: schedule}, &bad)
+	if err := vb.verifyNextScheduleHash(vb.transaction); err != ErrMNextScheduleHashInvalid {
+		t.Fatalf("active + different hash = %v, want ErrMNextScheduleHashInvalid", err)
+	}
+
+	failing := newScheduleVerifier(true, &fakeSchedule{err: errors.New("no election")}, m)
+	if err := failing.verifyNextScheduleHash(failing.transaction); !errors.Is(err, ErrVerifierInternal) {
+		t.Fatalf("source error = %v, want ErrVerifierInternal", err)
+	}
+}
+
+// producerOnly overrides only VerifyMomentumProducer.
+type producerOnly struct {
+	consensus.Consensus
+	accept bool
+}
+
+func (p producerOnly) VerifyMomentumProducer(*nom.Momentum) (bool, error) {
+	return p.accept, nil
+}
+
+// TestAllOrdersProducerScheduleStateRoot asserts that all() checks the
+// producer before the schedule and the schedule before the state root.
+func TestAllOrdersProducerScheduleStateRoot(t *testing.T) {
+	publicKey, privateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schedule := testSchedule()
+	m := &nom.Momentum{
+		Version:          3,
+		ChainIdentifier:  1,
+		Height:           5,
+		TimestampUnix:    1700000000,
+		Content:          nom.NewMomentumContent(nil),
+		ChangesHash:      db.PatchHash(db.NewPatch()),
+		StateRoot:        types.NewHash([]byte("state-root")),
+		NextScheduleHash: types.NewHash([]byte("wrong")),
+		PublicKey:        publicKey,
+	}
+	m.Hash = m.ComputeHash()
+	m.Signature = ed25519.Sign(privateKey, m.Hash.Bytes())
+
+	build := func(accept bool) (*momentumTransactionVerifier, *fakeSchedule, *recordingStateRoot) {
+		source := &fakeSchedule{schedule: schedule}
+		root := &recordingStateRoot{root: m.StateRoot}
+		return &momentumTransactionVerifier{
+			transaction:       &nom.MomentumTransaction{Momentum: m, Changes: db.NewPatch()},
+			consensus:         producerOnly{accept: accept},
+			schedule:          source,
+			stateRoot:         root,
+			isStateRootActive: true,
+		}, source, root
+	}
+
+	refused, source, root := build(false)
+	if err := refused.all(); err != ErrMProducerInvalid {
+		t.Fatalf("refused producer: all() = %v, want ErrMProducerInvalid", err)
+	}
+	if source.called || root.called {
+		t.Fatalf("refused producer: schedule called = %v, state root called = %v", source.called, root.called)
+	}
+
+	accepted, _, root := build(true)
+	if err := accepted.all(); err != ErrMNextScheduleHashInvalid {
+		t.Fatalf("mismatching schedule: all() = %v, want ErrMNextScheduleHashInvalid", err)
+	}
+	if root.called {
+		t.Fatalf("mismatching schedule: all() computed the state root")
 	}
 }
