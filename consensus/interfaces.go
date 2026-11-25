@@ -22,9 +22,9 @@ type Verifier interface {
 	// momentum, not by the momentums above that fork point.
 	VerifyMomentumProducerAt(frontier types.HashHeight, momentum *nom.Momentum) (bool, error)
 	// NextScheduleAt returns the schedule of the tick after the one
-	// containing timestamp, as the chain ending at previous sees it. The
-	// proof momentum is resolved on the store at previous, never on the
-	// frontier.
+	// containing timestamp, as the chain ending at previous sees it.
+	// The proof momentum is resolved on the store at previous, never
+	// on the frontier.
 	NextScheduleAt(previous types.HashHeight, timestamp time.Time) (*nom.ProducerSchedule, error)
 }
 
@@ -67,10 +67,11 @@ type Consensus interface {
 	Stop() error
 
 	GetMomentumProducer(timestamp time.Time) (*types.Address, error)
-	// StoredNextSchedule returns the schedule of the tick after the one
-	// containing timestamp, resolving the proof momentum on the frontier
-	// store and reading the election stored for it. It never computes an
-	// election: when none is stored it returns ErrScheduleNotStored.
+	// StoredNextSchedule returns the schedule of the tick after the
+	// one containing timestamp, resolving the proof momentum on the
+	// frontier store and reading the election stored for it. It never
+	// computes an election: when none is stored it returns
+	// ErrScheduleNotStored.
 	StoredNextSchedule(timestamp time.Time) (*nom.ProducerSchedule, error)
 
 	FrontierPillarReader() api.PillarReader

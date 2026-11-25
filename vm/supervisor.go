@@ -479,8 +479,8 @@ func (s *Supervisor) packMomentum(context vm_context.MomentumVMContext, momentum
 		// From version 3, the producer records the state root (folded onto the parent tree,
 		// which is the frontier at production time) before hashing. Received momentums keep
 		// their producer-set StateRoot, which the verifier re-checks via ComputeStateRoot.
-		// The producer also records the hash of the next tick's schedule as the chain
-		// ending at the parent sees it.
+		// The producer also records the hash of the next tick's
+		// schedule as the chain ending at the parent sees it.
 		if momentum.Version >= nom.StateRootMomentumVersion {
 			root, err := s.chain.ComputeStateRoot(momentum.Previous(), changes)
 			if err != nil {

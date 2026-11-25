@@ -586,7 +586,8 @@ func (mv *momentumTransactionVerifier) verifyStateRoot(transaction *nom.Momentum
 func (mv *momentumTransactionVerifier) verifyNextScheduleHash(transaction *nom.MomentumTransaction) error {
 	momentum := transaction.Momentum
 	if !mv.isStateRootActive {
-		// Before activation, NextScheduleHash must be empty, as StateRoot must be.
+		// Before activation, NextScheduleHash must be empty, as
+		// StateRoot must be.
 		if !momentum.NextScheduleHash.IsZero() {
 			return ErrMNextScheduleHashMustBeZero
 		}

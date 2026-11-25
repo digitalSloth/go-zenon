@@ -42,7 +42,31 @@ func scheduleMomentumAt(t *testing.T, z mock.MockZenon, height uint64) *nom.Mome
 	t.Helper()
 	m, err := z.Chain().GetFrontierMomentumStore().GetMomentumByHeight(height)
 	common.FailIfErr(t, err)
+	if m == nil {
+		t.Fatalf("no momentum at height %d", height)
+	}
 	return m
+}
+
+// insertMomentumsTo inserts momentums until the frontier reaches
+// target and fails the test when it does not.
+func insertMomentumsTo(t *testing.T, z mock.MockZenon, target uint64) {
+	t.Helper()
+	z.InsertMomentumsTo(target)
+	if got := frontierOf(t, z).Height; got != target {
+		t.Fatalf("frontier height = %d, want %d", got, target)
+	}
+}
+
+// insertOneMomentum inserts one momentum and fails the test when the
+// frontier height does not advance by one.
+func insertOneMomentum(t *testing.T, z mock.MockZenon) {
+	t.Helper()
+	before := frontierOf(t, z).Height
+	z.InsertNewMomentum()
+	if got := frontierOf(t, z).Height; got != before+1 {
+		t.Fatalf("frontier height = %d after an insert at %d", got, before)
+	}
 }
 
 func frontierOf(t *testing.T, z mock.MockZenon) *nom.Momentum {
@@ -110,6 +134,9 @@ func momentumsBetween(t *testing.T, z mock.MockZenon, from, to uint64) []*nom.De
 	for h := from; h <= to; h++ {
 		m, err := store.GetMomentumByHeight(h)
 		common.FailIfErr(t, err)
+		if m == nil {
+			t.Fatalf("no momentum at height %d", h)
+		}
 		d, err := store.PrefetchMomentum(m)
 		common.FailIfErr(t, err)
 		detailed = append(detailed, d)
@@ -134,7 +161,7 @@ func TestScheduleCommitment_ProducerAndSyncingNodeAgree(t *testing.T) {
 	defer a.StopPanic()
 	activateStateRoot(t, a)
 	const top = 210
-	a.InsertMomentumsTo(top)
+	insertMomentumsTo(t, a, top)
 
 	b := mock.NewMockZenon(t)
 	defer b.StopPanic()
@@ -246,7 +273,7 @@ func TestScheduleCommitment_ReorgAcrossTickBoundary(t *testing.T) {
 	a := mock.NewMockZenon(t)
 	defer a.StopPanic()
 	activateStateRoot(t, a)
-	a.InsertMomentumsTo(40)
+	insertMomentumsTo(t, a, 40)
 	const forkBase = 40
 
 	b := mock.NewMockZenon(t)
@@ -258,7 +285,7 @@ func TestScheduleCommitment_ReorgAcrossTickBoundary(t *testing.T) {
 	var depth uint64
 	var start time.Time
 	for k := uint64(1); k <= 29; k++ {
-		a.InsertNewMomentum()
+		insertOneMomentum(t, a)
 		head := frontierOf(t, a)
 		next := tickOf(genesis, head.TimestampUnix) + 1
 		start = time.Unix(int64(genesis+next*tickSeconds()), 0)
@@ -288,7 +315,7 @@ func TestScheduleCommitment_ReorgAcrossTickBoundary(t *testing.T) {
 	common.FailIfErr(t, err)
 	tx, detailed = generateAt(t, b, start, nom.StateRootMomentumVersion)
 	b.Broadcaster().CreateMomentum(tx, detailed)
-	b.InsertMomentumsTo(forkBase + depth + 2)
+	insertMomentumsTo(t, b, forkBase+depth+2)
 	forkHead := frontierOf(t, b)
 	common.Expect(t, forkHead.NextScheduleHash, forkSchedule.Hash())
 	if forkHead.NextScheduleHash == canonical.NextScheduleHash {
@@ -332,7 +359,7 @@ func TestScheduleCommitment_WrongHashRejected(t *testing.T) {
 func TestScheduleCommitment_FieldBeforeActivationRejected(t *testing.T) {
 	z := mock.NewMockZenon(t)
 	defer z.StopPanic()
-	z.InsertMomentumsTo(10)
+	insertMomentumsTo(t, z, 10)
 	frontier := frontierOf(t, z)
 	common.Expect(t, frontier.Height, uint64(10))
 	if frontier.Version >= nom.StateRootMomentumVersion {
@@ -358,12 +385,15 @@ func TestScheduleCommitment_PrecomputeAtLastSlot(t *testing.T) {
 	genesis := genesisUnix(a)
 	lastSlot := uint64(constants.ConsensusConfig.NodeCount) - 1
 
-	for {
+	for inserted := 0; ; inserted++ {
 		head := frontierOf(t, a)
 		if slotOf(genesis, head.TimestampUnix) == lastSlot-1 && tickOf(genesis, head.TimestampUnix) >= 2 {
 			break
 		}
-		a.InsertNewMomentum()
+		if inserted > 4*int(constants.ConsensusConfig.NodeCount) {
+			t.Fatalf("no momentum at slot %d of tick 2 or later after %d inserts", lastSlot-1, inserted)
+		}
+		insertOneMomentum(t, a)
 	}
 	head := frontierOf(t, a)
 	tick := tickOf(genesis, head.TimestampUnix)
@@ -373,13 +403,13 @@ func TestScheduleCommitment_PrecomputeAtLastSlot(t *testing.T) {
 		t.Fatalf("before the last slot: err = %v, want ErrScheduleNotStored", err)
 	}
 
-	a.InsertNewMomentum()
+	insertOneMomentum(t, a)
 	common.Expect(t, slotOf(genesis, frontierOf(t, a).TimestampUnix), lastSlot)
 	stored, err := a.Consensus().StoredNextSchedule(start)
 	common.FailIfErr(t, err)
 	common.Expect(t, stored.Tick, tick+2)
 
-	a.InsertNewMomentum()
+	insertOneMomentum(t, a)
 	first := frontierOf(t, a)
 	common.Expect(t, slotOf(genesis, first.TimestampUnix), uint64(0))
 	common.Expect(t, first.NextScheduleHash, stored.Hash())
