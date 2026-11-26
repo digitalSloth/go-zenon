@@ -15,6 +15,7 @@ import (
 	"github.com/zenon-network/go-zenon/common"
 	"github.com/zenon-network/go-zenon/common/types"
 	"github.com/zenon-network/go-zenon/rpc/api"
+	"github.com/zenon-network/go-zenon/vm/constants"
 	"github.com/zenon-network/go-zenon/zenon/mock"
 )
 
@@ -737,6 +738,111 @@ func TestRPCLedger_GetMomentumsByHeight(t *testing.T) {
 	"count": 10,
 	"list": []
 }`)
+}
+
+func TestRPCLedger_GetMomentumHeaders(t *testing.T) {
+	z := mock.NewMockZenon(t)
+	ledgerApi := api.NewLedgerApi(z)
+	defer z.StopPanic()
+	z.InsertMomentumsTo(10)
+
+	heights := func(l *api.SignedMomentumHeaderList) []uint64 {
+		out := []uint64{}
+		for _, h := range l.List {
+			out = append(out, h.Height)
+		}
+		return out
+	}
+	for _, c := range []struct {
+		height, count uint64
+		want          []uint64
+	}{{2, 3, []uint64{2, 3, 4}}, {8, 5, []uint64{8, 9, 10}}, {15, 5, []uint64{}}} {
+		list, err := ledgerApi.GetMomentumHeaders(c.height, c.count)
+		if err != nil {
+			t.Fatalf("GetMomentumHeaders(%d, %d): %v", c.height, c.count, err)
+		}
+		got := heights(list)
+		if len(got) != len(c.want) || list.Count != 10 {
+			t.Fatalf("GetMomentumHeaders(%d, %d) = heights %v count %d, want %v count 10", c.height, c.count, got, list.Count, c.want)
+		}
+		for i := range got {
+			if got[i] != c.want[i] {
+				t.Fatalf("GetMomentumHeaders(%d, %d) heights = %v, want %v", c.height, c.count, got, c.want)
+			}
+		}
+	}
+	empty, err := ledgerApi.GetMomentumHeaders(15, 5)
+	common.FailIfErr(t, err)
+	encoded, err := json.Marshal(empty)
+	common.FailIfErr(t, err)
+	if string(encoded) != `{"list":[],"count":10}` {
+		t.Errorf("empty range encodes as %s", encoded)
+	}
+
+	list, err := ledgerApi.GetMomentumHeaders(1, 10)
+	common.FailIfErr(t, err)
+	full, err := ledgerApi.GetMomentumsByHeight(1, 10)
+	common.FailIfErr(t, err)
+	for i, h := range list.List {
+		m := full.List[i]
+		if h.Hash != m.Hash || h.Height != m.Height {
+			t.Fatalf("header %d is %s at %d, momentum is %s at %d", i, h.Hash, h.Height, m.Hash, m.Height)
+		}
+		if h.ComputeHash() != h.Hash {
+			t.Errorf("header %d: ComputeHash does not match Hash", h.Height)
+		}
+		if h.ContentHash != m.Content.Hash() {
+			t.Errorf("header %d: ContentHash does not match the momentum's content", h.Height)
+		}
+	}
+
+	if _, err := ledgerApi.GetMomentumHeaders(0, 1); !errors.Is(err, api.ErrHeightParamIsZero) {
+		t.Errorf("height 0: %v, want ErrHeightParamIsZero", err)
+	}
+	if _, err := ledgerApi.GetMomentumHeaders(1, 1025); !errors.Is(err, api.ErrCountParamTooBig) {
+		t.Errorf("count 1025: %v, want ErrCountParamTooBig", err)
+	}
+}
+
+func TestRPCLedger_GetProducerSchedule(t *testing.T) {
+	z := mock.NewMockZenon(t)
+	ledgerApi := api.NewLedgerApi(z)
+	defer z.StopPanic()
+	z.InsertMomentumsTo(10)
+
+	if _, err := ledgerApi.GetProducerSchedule(frontierOf(t, z).Hash); !errors.Is(err, api.ErrScheduleNotCommitted) {
+		t.Errorf("frontier before activation: %v, want ErrScheduleNotCommitted", err)
+	}
+	if got, err := ledgerApi.GetProducerSchedule(types.NewHash([]byte("unknown"))); got != nil || err != nil {
+		t.Errorf("unknown hash: (%v, %v), want (nil, nil)", got, err)
+	}
+
+	activateStateRoot(t, z)
+	insertMomentumsTo(t, z, frontierOf(t, z).Height+3*uint64(constants.ConsensusConfig.NodeCount))
+	frontier := frontierOf(t, z)
+	genesis := genesisUnix(z)
+	for _, height := range []uint64{frontier.Height, frontier.Height - 31, frontier.Height - 75} {
+		m := scheduleMomentumAt(t, z, height)
+		if m.Version < nom.StateRootMomentumVersion {
+			t.Fatalf("momentum %d has version %d, want at least %d", height, m.Version, nom.StateRootMomentumVersion)
+		}
+		got, err := ledgerApi.GetProducerSchedule(m.Hash)
+		if err != nil {
+			t.Fatalf("GetProducerSchedule at height %d: %v", height, err)
+		}
+		if got.Hash != m.NextScheduleHash {
+			t.Errorf("height %d: Hash does not equal the momentum's NextScheduleHash", height)
+		}
+		if want := tickOf(genesis, m.TimestampUnix) + 1; got.Tick != want {
+			t.Errorf("height %d: Tick = %d, want %d", height, got.Tick, want)
+		}
+		if uint64(len(got.Producers)) != uint64(constants.ConsensusConfig.NodeCount) {
+			t.Errorf("height %d: %d producers", height, len(got.Producers))
+		}
+		if (&nom.ProducerSchedule{Tick: got.Tick, Producers: got.Producers}).Hash() != got.Hash {
+			t.Errorf("height %d: the producers do not hash to Hash", height)
+		}
+	}
 }
 
 type heightReadCounter struct {

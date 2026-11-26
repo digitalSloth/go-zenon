@@ -610,6 +610,36 @@ func (l *LedgerApi) GetProof(height uint64, key []byte) (*StateProof, error) {
 	return &StateProof{Value: value, Proof: proof, Root: momentum.StateRoot}, nil
 }
 
+// GetProducerSchedule returns the producer schedule the momentum with
+// the given hash commits to in its NextScheduleHash: the schedule of
+// the tick after the momentum's. It returns (nil, nil) when no momentum
+// with that hash is on the frontier's chain, and
+// ErrScheduleNotCommitted below version 3. It reads the election the
+// node stored and never computes one: when none is stored it returns
+// consensus.ErrScheduleNotStored, and the client asks another node.
+//
+// JSON-RPC: ledger.getProducerSchedule
+func (l *LedgerApi) GetProducerSchedule(momentumHash types.Hash) (*ProducerSchedule, error) {
+	m, err := l.chain.GetFrontierMomentumStore().GetMomentumByHash(momentumHash)
+	if err != nil {
+		return nil, err
+	}
+	if m == nil {
+		return nil, nil
+	}
+	if m.Version < nom.StateRootMomentumVersion {
+		return nil, ErrScheduleNotCommitted
+	}
+	s, err := l.z.Consensus().StoredNextSchedule(time.Unix(int64(m.TimestampUnix), 0))
+	if err != nil {
+		return nil, err
+	}
+	if s.Hash() != m.NextScheduleHash {
+		return nil, ErrScheduleMismatch
+	}
+	return &ProducerSchedule{Tick: s.Tick, Producers: s.Producers, Hash: s.Hash()}, nil
+}
+
 // GetMomentumsByHeight returns up to count momentums starting at the
 // given momentum-chain height, in ascending height order. Heights past
 // the frontier are skipped, so List may hold fewer than count entries.
@@ -649,6 +679,45 @@ func (l *LedgerApi) GetMomentumsByHeight(height, count uint64) (*MomentumList, e
 	}
 
 	return &MomentumList{
+		List:  list,
+		Count: int(frontier.Height),
+	}, nil
+}
+
+// GetMomentumHeaders returns the signed headers of up to count
+// momentums starting at the given height, in ascending height order:
+// every input of each momentum hash, with Data and Content replaced by
+// their hashes, plus the producer's key and signature. It takes the
+// parameters and limits of GetMomentumsByHeight, and Count is the
+// frontier height.
+//
+// JSON-RPC: ledger.getMomentumHeaders
+func (l *LedgerApi) GetMomentumHeaders(height, count uint64) (*SignedMomentumHeaderList, error) {
+	if height == 0 {
+		return nil, ErrHeightParamIsZero
+	}
+	if count > RpcMaxCountSize {
+		return nil, ErrCountParamTooBig
+	}
+
+	momentumStore := l.chain.GetFrontierMomentumStore()
+	frontier, err := momentumStore.GetFrontierMomentum()
+	if err != nil {
+		l.log.Error("GetMomentumHeaders failed", "reason", err, "method-called", "momentumStore.GetFrontierMomentum")
+		return nil, err
+	}
+
+	momentums, err := momentumStore.GetMomentumsByHeight(height, true, count)
+	if err != nil {
+		l.log.Error("GetMomentumHeaders failed", "reason", err, "method-called", "momentumStore.GetMomentumsByHeight")
+		return nil, err
+	}
+
+	list := make([]*nom.SignedMomentumHeader, len(momentums))
+	for i, m := range momentums {
+		list[i] = m.SignedHeader()
+	}
+	return &SignedMomentumHeaderList{
 		List:  list,
 		Count: int(frontier.Height),
 	}, nil

@@ -414,6 +414,22 @@ type MomentumList struct {
 	Count int         `json:"count"`
 }
 
+// ProducerSchedule is the producer of every slot of one tick, in slot
+// order, with its hash: SHA3-256 over the tick as a big-endian uint64
+// and the 20 raw bytes of each producer.
+type ProducerSchedule struct {
+	Tick      uint64          `json:"tick"`
+	Producers []types.Address `json:"producers"`
+	Hash      types.Hash      `json:"hash"`
+}
+
+// SignedMomentumHeaderList is a range of signed momentum headers.
+// Count is the frontier height, as in MomentumList.
+type SignedMomentumHeaderList struct {
+	List  []*nom.SignedMomentumHeader `json:"list"`
+	Count int                         `json:"count"`
+}
+
 // DetailedMomentumList is a paginated list of momentums paired with the
 // account blocks they confirm. Count has the same meaning as in
 // MomentumList.
