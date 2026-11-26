@@ -788,7 +788,7 @@ func TestRPCLedger_GetMomentumHeaders(t *testing.T) {
 		if h.Hash != m.Hash || h.Height != m.Height {
 			t.Fatalf("header %d is %s at %d, momentum is %s at %d", i, h.Hash, h.Height, m.Hash, m.Height)
 		}
-		if h.Version >= nom.StateRootMomentumVersion && h.ComputeHash() != h.Hash {
+		if h.ComputeHash() != h.Hash {
 			t.Errorf("header %d: ComputeHash does not match Hash", h.Height)
 		}
 		if h.ContentHash != m.Content.Hash() {

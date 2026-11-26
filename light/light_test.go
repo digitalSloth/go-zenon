@@ -329,6 +329,9 @@ func TestNilInputs(t *testing.T) {
 		}
 	}
 
+	if d, q := Quorum(nil); d != 0 || q != 1 {
+		t.Errorf("Quorum(nil) = (%d, %d), want (0, 1)", d, q)
+	}
 	_, err := VerifySchedule(testParams, nil, types.Hash{})
 	expect("VerifySchedule nil schedule", err, ErrScheduleSize)
 	expect("VerifyHeader nil schedule", VerifyHeader(testParams, nil, c.out[0]), ErrScheduleTick)
@@ -357,4 +360,48 @@ func TestNilInputs(t *testing.T) {
 	withEmpty := *h
 	withEmpty.ContentHash = empty.Hash()
 	expect("VerifyAccountBlock nil block", VerifyAccountBlock(&withEmpty, empty, nil), ErrBlockHash)
+}
+
+func TestVerifyAccountBlock_Integrity(t *testing.T) {
+	const T = 1000
+	child := &nom.AccountBlock{BlockType: nom.BlockTypeContractSend, Height: 1, Amount: big.NewInt(7)}
+	child.Hash = child.ComputeHash()
+	parent := &nom.AccountBlock{
+		BlockType: nom.BlockTypeContractReceive, Height: 1,
+		DescendantBlocks: []*nom.AccountBlock{child},
+	}
+	parent.Hash = parent.ComputeHash()
+	content := nom.NewMomentumContent([]*nom.AccountBlock{parent})
+	s := selectedSchedule(t, T, 30, 1)
+	c := newChain(hashOf("parent", 0), 0)
+	h := c.addScheduled(T, 5, s, hashOf("next", 1), func(h *nom.SignedMomentumHeader) { h.ContentHash = content.Hash() })
+
+	if err := VerifyAccountBlock(h, content, parent); err != nil {
+		t.Fatalf("intact block with descendant: %v", err)
+	}
+
+	forged := *child
+	forged.Amount = big.NewInt(7000)
+	withForged := *parent
+	withForged.DescendantBlocks = []*nom.AccountBlock{&forged}
+	if err := VerifyAccountBlock(h, content, &withForged); !errors.Is(err, ErrBlockHash) {
+		t.Errorf("rewritten descendant: %v, want ErrBlockHash", err)
+	}
+
+	withNil := *parent
+	withNil.DescendantBlocks = []*nom.AccountBlock{nil}
+	if err := VerifyAccountBlock(h, content, &withNil); !errors.Is(err, ErrBlockHash) {
+		t.Errorf("nil descendant: %v, want ErrBlockHash", err)
+	}
+
+	negated := *child
+	negated.Amount = big.NewInt(-7)
+	if negated.ComputeHash() != child.Hash {
+		t.Fatal("a negated amount no longer keeps the block hash")
+	}
+	withNegated := *parent
+	withNegated.DescendantBlocks = []*nom.AccountBlock{&negated}
+	if err := VerifyAccountBlock(h, content, &withNegated); !errors.Is(err, ErrBlockHash) {
+		t.Errorf("negated descendant amount: %v, want ErrBlockHash", err)
+	}
 }

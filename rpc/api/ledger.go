@@ -613,9 +613,9 @@ func (l *LedgerApi) GetProof(height uint64, key []byte) (*StateProof, error) {
 // GetProducerSchedule returns the producer schedule the momentum with
 // the given hash commits to in its NextScheduleHash: the schedule of
 // the tick after the momentum's. It returns (nil, nil) when no momentum
-// with that hash is on the frontier's chain, and ErrScheduleNotCommitted
-// below version 3. It reads the election the node stored and never
-// computes one: when none is stored it returns
+// with that hash is on the frontier's chain, and
+// ErrScheduleNotCommitted below version 3. It reads the election the
+// node stored and never computes one: when none is stored it returns
 // consensus.ErrScheduleNotStored, and the client asks another node.
 //
 // JSON-RPC: ledger.getProducerSchedule

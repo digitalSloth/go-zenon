@@ -3,6 +3,7 @@ package light
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha512"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -293,6 +294,58 @@ func balanceKey(a types.Address, zts types.ZenonTokenStandard) []byte {
 // edwardsOrder is the order of the Ed25519 base point group.
 var edwardsOrder, _ = new(big.Int).SetString("7237005577332262213973186563042994240857116359379907606001950938285454250989", 10)
 
+// ed25519Keys holds public keys that decode to the identity point:
+// y = 1, and y = p + 1 which is not canonical.
+var ed25519Keys = map[string]ed25519.PublicKey{
+	"identity": append([]byte{1}, make([]byte, 31)...),
+	"alias":    append(append([]byte{0xee}, bytes.Repeat([]byte{0xff}, 30)...), 0x7f),
+}
+
+// ed25519BasePoint is the compressed Ed25519 base point B.
+var ed25519BasePoint = append([]byte{0x58}, bytes.Repeat([]byte{0x66}, 31)...)
+
+// ed25519Prime is the field prime 2^255 - 19.
+var ed25519Prime = new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 255), big.NewInt(19))
+
+func reverse(b []byte) []byte {
+	out := make([]byte, len(b))
+	for i := range b {
+		out[len(b)-1-i] = b[i]
+	}
+	return out
+}
+
+// secretScalar returns the clamped secret scalar of key.
+func secretScalar(key ed25519.PrivateKey) *big.Int {
+	d := sha512.Sum512(key.Seed())
+	d[0] &= 248
+	d[31] &= 127
+	d[31] |= 64
+	return new(big.Int).SetBytes(reverse(d[:32]))
+}
+
+// negatePoint returns the encoding of (-x, -y) for the point (x, y),
+// which is the point plus the order 2 point (0, -1).
+func negatePoint(point []byte) []byte {
+	sign := point[31] >> 7
+	y := new(big.Int).SetBytes(reverse(append(append([]byte(nil), point[:31]...), point[31]&0x7f)))
+	y.Sub(ed25519Prime, y)
+	out := reverse(y.FillBytes(make([]byte, 32)))
+	out[31] |= (sign ^ 1) << 7
+	return out
+}
+
+// signWithR signs msg under key with the commitment bytes r, where
+// rScalar is the discrete logarithm of r's prime-order part: the
+// signature scalar is rScalar + H(r, key, msg) * a mod the group order.
+func signWithR(key ed25519.PrivateKey, msg, r []byte, rScalar *big.Int) []byte {
+	k := sha512.Sum512(bytes.Join([][]byte{r, key.Public().(ed25519.PublicKey), msg}, nil))
+	kInt := new(big.Int).Mod(new(big.Int).SetBytes(reverse(k[:])), edwardsOrder)
+	s := kInt.Mul(kInt, secretScalar(key))
+	s.Add(s, rScalar).Mod(s, edwardsOrder)
+	return append(append([]byte(nil), r...), reverse(s.FillBytes(make([]byte, 32)))...)
+}
+
 // buildVectors builds the vector file, checks every case against the
 // package and returns its encoding.
 func buildVectors(t *testing.T) []byte {
@@ -375,6 +428,17 @@ func buildVectors(t *testing.T) []byte {
 	g.addSchedule("d30-T-relabelled", relabelled, "d30-T producers under tick T+1")
 	g.addSchedule("d30-T-swapped", swapped, "d30-T with slots 0 and 1 swapped")
 
+	// Schedules whose slot 5 producer is an identity public key, in
+	// canonical and non-canonical encoding.
+	for _, k := range []struct{ name, key, source string }{
+		{"d30-T-identity-key", "identity", "d30-T with the address of the identity point key in slot 5"},
+		{"d30-T-non-canonical-key", "alias", "d30-T with the address of the non-canonical identity key in slot 5"},
+	} {
+		keyed := &nom.ProducerSchedule{Tick: T, Producers: append([]types.Address(nil), d30T.Producers...)}
+		keyed.Producers[5] = types.PubKeyToAddress(ed25519Keys[k.key])
+		g.addSchedule(k.name, keyed, k.source)
+	}
+
 	// Schedule cases.
 	d30Hash := d30T.Hash()
 	g.scheduleCase("schedule-match", "a schedule that hashes to the trusted hash is accepted", "d30-T", d30Hash, "accept")
@@ -390,6 +454,7 @@ func buildVectors(t *testing.T) []byte {
 	tickT := func(from, to int) []*nom.SignedMomentumHeader { return d30.out[from : to+1] }
 	tickT1 := func(from, to int) []*nom.SignedMomentumHeader { return d30.out[30+from : 30+to+1] }
 	slot5 := d30.out[5]
+	slot5Key := keysByAddress[d30T.Producers[5]]
 	slot6Key := keysByAddress[d30T.Producers[6]]
 
 	// Header cases.
@@ -401,13 +466,13 @@ func buildVectors(t *testing.T) []byte {
 	g.headerCase("header-bad-signature", "one flipped signature byte fails verification", "d30-T",
 		variant(slot5, nil, func(h *nom.SignedMomentumHeader) { h.Signature[0] ^= 1 }), "ErrSignature")
 	g.headerCase("header-off-slot", "a timestamp off the slot grid is rejected", "d30-T",
-		variant(slot5, vectorKey(0), func(h *nom.SignedMomentumHeader) { h.TimestampUnix++ }), "ErrSlotTimestamp")
+		variant(slot5, slot5Key, func(h *nom.SignedMomentumHeader) { h.TimestampUnix++ }), "ErrSlotTimestamp")
 	g.headerCase("header-before-genesis", "a timestamp before genesis is rejected", "d30-T",
-		variant(slot5, vectorKey(0), func(h *nom.SignedMomentumHeader) { h.TimestampUnix = testParams.GenesisUnix - 10 }), "ErrSlotTimestamp")
-	version2 := variant(slot5, vectorKey(0), func(h *nom.SignedMomentumHeader) { h.Version = 2 })
+		variant(slot5, slot5Key, func(h *nom.SignedMomentumHeader) { h.TimestampUnix = testParams.GenesisUnix - 10 }), "ErrSlotTimestamp")
+	version2 := variant(slot5, slot5Key, func(h *nom.SignedMomentumHeader) { h.Version = 2 })
 	g.headerCase("header-version-2", "a version-2 header commits to no schedule and is rejected", "d30-T", version2, "ErrVersion")
 	g.headerCase("header-chain-identifier", "a header of another chain is rejected", "d30-T",
-		variant(slot5, vectorKey(0), func(h *nom.SignedMomentumHeader) { h.ChainIdentifier = 3 }), "ErrChainIdentifier")
+		variant(slot5, slot5Key, func(h *nom.SignedMomentumHeader) { h.ChainIdentifier = 3 }), "ErrChainIdentifier")
 	g.headerCase("header-other-tick", "a header of tick T+1 is rejected against the tick-T schedule", "d30-T", tickT1(5, 5)[0], "ErrScheduleTick")
 	g.headerCase("header-signature-s-high", "a signature whose scalar is at or above the group order is rejected", "d30-T",
 		variant(slot5, nil, func(h *nom.SignedMomentumHeader) {
@@ -424,6 +489,27 @@ func buildVectors(t *testing.T) []byte {
 		}), "ErrSignature")
 	g.headerCase("header-key-31-bytes", "a public key of the wrong length is rejected without verifying", "d30-T",
 		variant(slot5, nil, func(h *nom.SignedMomentumHeader) { h.PublicKey = h.PublicKey[:31] }), "ErrSignature")
+
+	// Ed25519 acceptance rules. The identity key verifies the
+	// signature (B, 1) for any message, so these two headers are
+	// accepted without anyone holding a secret key.
+	forged := func(key ed25519.PublicKey) *nom.SignedMomentumHeader {
+		return variant(slot5, nil, func(h *nom.SignedMomentumHeader) {
+			h.PublicKey = append(ed25519.PublicKey(nil), key...)
+			h.Signature = append(append([]byte(nil), ed25519BasePoint...), 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+		})
+	}
+	g.headerCase("header-key-identity", "an identity public key is accepted: signature (B, 1) verifies for any message", "d30-T-identity-key", forged(ed25519Keys["identity"]), "accept")
+	g.headerCase("header-key-non-canonical", "a non-canonical encoding of the identity key is accepted", "d30-T-non-canonical-key", forged(ed25519Keys["alias"]), "accept")
+	g.headerCase("header-r-non-canonical", "a signature whose R is a non-canonical encoding is rejected, as R is compared as bytes", "d30-T",
+		variant(slot5, nil, func(h *nom.SignedMomentumHeader) {
+			h.Signature = signWithR(slot5Key, h.Hash.Bytes(), ed25519Keys["alias"], new(big.Int))
+		}), "ErrSignature")
+	g.headerCase("header-mixed-order", "a signature whose R carries a small-order component is rejected, as verification is cofactorless", "d30-T",
+		variant(slot5, nil, func(h *nom.SignedMomentumHeader) {
+			rKey := ed25519.NewKeyFromSeed(types.NewHash([]byte("light-vector-mixed-order")).Bytes())
+			h.Signature = signWithR(slot5Key, h.Hash.Bytes(), negatePoint(rKey.Public().(ed25519.PublicKey)), secretScalar(rKey))
+		}), "ErrSignature")
 
 	// Finality cases on the d30 chain.
 	T0, both := []string{"d30-T"}, []string{"d30-T", "d30-T1"}
@@ -558,6 +644,9 @@ func buildVectors(t *testing.T) []byte {
 		tampered := *blocks[1]
 		tampered.Amount = big.NewInt(2001)
 		blockCase("block-hash-mismatch", "a listed block whose amount changed under its hash is rejected", content, &tampered, "ErrBlockHash")
+		negated := *blocks[1]
+		negated.Amount = big.NewInt(-2000)
+		blockCase("block-negative-amount", "a listed block whose amount sign was flipped keeps its hash and is rejected", content, &negated, "ErrBlockHash")
 		nullEntry := append(nom.MomentumContent(nil), content...)
 		nullEntry[0] = nil
 		blockCase("block-null-entry", "a null content entry is rejected without a panic", nullEntry, blocks[1], "ErrContentHash")
@@ -594,7 +683,7 @@ func buildVectors(t *testing.T) []byte {
 			})
 		}
 		good, wrong := withRoot(root, 3), withRoot(otherRoot, 3)
-		v2 := variant(good, vectorKey(0), func(h *nom.SignedMomentumHeader) { h.Version = 2 })
+		v2 := variant(good, slot5Key, func(h *nom.SignedMomentumHeader) { h.Version = 2 })
 		present, value, proof, err := trie.ProveByPath(paths, values, paths[1])
 		if err != nil || !present {
 			t.Fatalf("ProveByPath present = %v, %v", present, err)

@@ -26,6 +26,14 @@
 // Liveness. The chain of trust passes tick T only when q distinct
 // producers of its schedule sign momenta of tick T on the branch.
 //
+// Signatures. A header signature is valid when crypto/ed25519 accepts
+// it: RFC 8032 cofactorless verification, a scalar below the group
+// order, the signature's R compared as bytes with the recomputed
+// point (so a non-canonical R fails), and any 32-byte public key that
+// decodes, including small-order and non-canonical keys. A key of
+// another length fails. Another implementation must apply the same
+// rules, or it counts a different signer set.
+//
 // Limits. Fork choice does not enforce this rule, signing two momenta
 // costs a producer nothing, and producers count equally whatever their
 // delegated weight.
@@ -115,6 +123,9 @@ func VerifySchedule(p Params, s *nom.ProducerSchedule, want types.Hash) (*Truste
 // Quorum returns the number of distinct addresses in s and the quorum
 // floor(2*distinct/3) + 1.
 func Quorum(s *nom.ProducerSchedule) (distinct, quorum int) {
+	if s == nil {
+		return 0, 1
+	}
 	seen := make(map[types.Address]struct{}, len(s.Producers))
 	for _, a := range s.Producers {
 		seen[a] = struct{}{}
@@ -182,8 +193,30 @@ func Checkpoint(p Params, trusted types.Hash, h *nom.SignedMomentumHeader) (next
 	return tick + 1, h.NextScheduleHash, nil
 }
 
+// checkBlock checks that b hashes to its Hash, that its amount is not
+// negative (the hash covers the absolute value only), and the same for
+// every descendant block, whose bodies the hash does not cover.
+func checkBlock(b *nom.AccountBlock) error {
+	if b == nil {
+		return ErrBlockHash
+	}
+	for _, d := range b.DescendantBlocks {
+		if err := checkBlock(d); err != nil {
+			return err
+		}
+	}
+	if b.ComputeHash() != b.Hash {
+		return ErrBlockHash
+	}
+	if b.Amount != nil && b.Amount.Sign() < 0 {
+		return ErrBlockHash
+	}
+	return nil
+}
+
 // VerifyAccountBlock checks that content is the list h commits to and
-// that block is listed in it. It trusts h as given.
+// that block, with its descendant blocks, is intact and listed in it.
+// It trusts h as given.
 func VerifyAccountBlock(h *nom.SignedMomentumHeader, content nom.MomentumContent, block *nom.AccountBlock) error {
 	if h == nil {
 		return ErrHeaderHash
@@ -196,8 +229,8 @@ func VerifyAccountBlock(h *nom.SignedMomentumHeader, content nom.MomentumContent
 	if content.Hash() != h.ContentHash {
 		return ErrContentHash
 	}
-	if block == nil || block.ComputeHash() != block.Hash {
-		return ErrBlockHash
+	if err := checkBlock(block); err != nil {
+		return err
 	}
 	want := block.Header()
 	for _, e := range content {

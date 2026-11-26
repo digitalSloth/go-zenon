@@ -192,6 +192,80 @@
       "hash": "8b023d4dd039fb5bda734cc396542b9131c4534913c4eddcac32b3b55f919156",
       "source": "d30-T without its last entry"
     },
+    "d30-T-identity-key": {
+      "tick": 1000,
+      "producers": [
+        "z1qpgtvuwvmxxr4wh6m8levw3v99mg43vywxq037",
+        "z1qp846md5v8d9zdxp53d9a3mexje4vqzz0rauv5",
+        "z1qqevmjhaxkp5sd8qn74y42qfcy4wcgrznlfqrg",
+        "z1qz64qzjjkpa3atay8nmnxwzaftz4fdwfzj7l9x",
+        "z1qqzn09g3sm7te7rvldg8pxml2c8jpxpffqemwj",
+        "z1qqtumzkvd38y8pnyaan4ug7aya87mzv4ktnems",
+        "z1qqpdr2cgxj6jddgdmqh066fy5puuwslcagz5t4",
+        "z1qpg360fr983xns0px5gck4ks72de9vals5xj5h",
+        "z1qprjd7vmh0mnpt5hxa2e6f86j8tjajychw3nv7",
+        "z1qqn4tw8cxddy75rdf96ct8ev2f82kz57lafsy7",
+        "z1qprumek4007kcfe67d6pq99zrjzlycrfpuknl5",
+        "z1qrsd0ndq7y92wwsqsl96wkap798vzet5rschch",
+        "z1qrem0w0239ked2ssqa9e4jvk93rz3xkc0l8s0x",
+        "z1qzpsmgy0mxc49vu5vtlflr7znjhylh4nr0g0s5",
+        "z1qp6scnk25jpyvuf2hggjcfj9jwkk6nmlk4tv9p",
+        "z1qrn2cknsdlad70qeunfwpzrw35aapa8n5g0pzk",
+        "z1qztu58ejwmkz3l70a9gl9kxsftz68608z8y64r",
+        "z1qqwredqtftm43qaddl20dl64wxmzl408gelqfj",
+        "z1qzhewgn03c7n295j8kzdxuwhfrc786pkvuz8ec",
+        "z1qqka982ls7mvvf344pl698ufkqce7hwqqqprc6",
+        "z1qq332lmg8xsst47whyqzprjkjy8wntcgfk00vg",
+        "z1qr5sfqufv6uay2t70kwncequuzalj6cjes4y4j",
+        "z1qq79sjku7radcjf2j5czp7c9w63hz82l938h2z",
+        "z1qr4d8mp66mxw2q3dwmd29xha0v2xack8qqsmcp",
+        "z1qq42thkeqfjx7402urspss25clx8nf9tdgagsd",
+        "z1qr4e9pvkg7d04udaprv5y96rx9zs54e47t3ss6",
+        "z1qrz9vc720ke9rztdsr883eytjm4pdweu6x0ej7",
+        "z1qqma82exege6ywm9t4aermd5tgkxja3r9h3mwk",
+        "z1qpsh4qq0d0deua52zrxvaka8s49wg94jsdwhzt",
+        "z1qrq4rx5nk708w9tzfj8jz0kh8cs2800u87q007"
+      ],
+      "hash": "d0fc43d0cc57addd1c635b9e1411f8db411485319af1df0a769c6847ca945eaa",
+      "source": "d30-T with the address of the identity point key in slot 5"
+    },
+    "d30-T-non-canonical-key": {
+      "tick": 1000,
+      "producers": [
+        "z1qpgtvuwvmxxr4wh6m8levw3v99mg43vywxq037",
+        "z1qp846md5v8d9zdxp53d9a3mexje4vqzz0rauv5",
+        "z1qqevmjhaxkp5sd8qn74y42qfcy4wcgrznlfqrg",
+        "z1qz64qzjjkpa3atay8nmnxwzaftz4fdwfzj7l9x",
+        "z1qqzn09g3sm7te7rvldg8pxml2c8jpxpffqemwj",
+        "z1qrxdw6sgdcq6qrqkkk267q88slp4vgvhqmr4mk",
+        "z1qqpdr2cgxj6jddgdmqh066fy5puuwslcagz5t4",
+        "z1qpg360fr983xns0px5gck4ks72de9vals5xj5h",
+        "z1qprjd7vmh0mnpt5hxa2e6f86j8tjajychw3nv7",
+        "z1qqn4tw8cxddy75rdf96ct8ev2f82kz57lafsy7",
+        "z1qprumek4007kcfe67d6pq99zrjzlycrfpuknl5",
+        "z1qrsd0ndq7y92wwsqsl96wkap798vzet5rschch",
+        "z1qrem0w0239ked2ssqa9e4jvk93rz3xkc0l8s0x",
+        "z1qzpsmgy0mxc49vu5vtlflr7znjhylh4nr0g0s5",
+        "z1qp6scnk25jpyvuf2hggjcfj9jwkk6nmlk4tv9p",
+        "z1qrn2cknsdlad70qeunfwpzrw35aapa8n5g0pzk",
+        "z1qztu58ejwmkz3l70a9gl9kxsftz68608z8y64r",
+        "z1qqwredqtftm43qaddl20dl64wxmzl408gelqfj",
+        "z1qzhewgn03c7n295j8kzdxuwhfrc786pkvuz8ec",
+        "z1qqka982ls7mvvf344pl698ufkqce7hwqqqprc6",
+        "z1qq332lmg8xsst47whyqzprjkjy8wntcgfk00vg",
+        "z1qr5sfqufv6uay2t70kwncequuzalj6cjes4y4j",
+        "z1qq79sjku7radcjf2j5czp7c9w63hz82l938h2z",
+        "z1qr4d8mp66mxw2q3dwmd29xha0v2xack8qqsmcp",
+        "z1qq42thkeqfjx7402urspss25clx8nf9tdgagsd",
+        "z1qr4e9pvkg7d04udaprv5y96rx9zs54e47t3ss6",
+        "z1qrz9vc720ke9rztdsr883eytjm4pdweu6x0ej7",
+        "z1qqma82exege6ywm9t4aermd5tgkxja3r9h3mwk",
+        "z1qpsh4qq0d0deua52zrxvaka8s49wg94jsdwhzt",
+        "z1qrq4rx5nk708w9tzfj8jz0kh8cs2800u87q007"
+      ],
+      "hash": "798142da053be780f8a9697a35b799eb3d8b4c408891c43a5d008756bb2ecbbc",
+      "source": "d30-T with the address of the non-canonical identity key in slot 5"
+    },
     "d30-T-relabelled": {
       "tick": 1001,
       "producers": [
@@ -478,8 +552,8 @@
       "nextWorkPrice": 1,
       "stateRoot": "eeec938de167f1284a43753874b1ee217633018dfd295d229a9ead122432dd89",
       "nextScheduleHash": "913259463f462132de85ed2e5b78544a6adc6f584d414e90e8e49745a1aafb44",
-      "publicKey": "51M7hmR2AocP/YWxUUiN4/AMvsRph8yLKszWaWjrzoY=",
-      "signature": "UG/FRz5MpL8MfU7SG8BeUL3q/2KtRrZwxyfZmhebsaVRv2rG/TUTYicZlVZ53JIYYqN/sl4D7ubzqkyLLmtqDw=="
+      "publicKey": "7ZlFybOtn8xR0xLsaeNTFGQiWHx8bT2Wv6v3Ybgmmr8=",
+      "signature": "KA/IgBb+yIuGbAQlF1SiBGvJ5YskC7LCMHIPLL33rvNaFDT3L2sX3d+UkIFnWcR7bZW0KDjl6e8dVFu3cvETAQ=="
     },
     {
       "version": 3,
@@ -495,8 +569,8 @@
       "nextWorkPrice": 1,
       "stateRoot": "eeec938de167f1284a43753874b1ee217633018dfd295d229a9ead122432dd89",
       "nextScheduleHash": "913259463f462132de85ed2e5b78544a6adc6f584d414e90e8e49745a1aafb44",
-      "publicKey": "51M7hmR2AocP/YWxUUiN4/AMvsRph8yLKszWaWjrzoY=",
-      "signature": "DhLYjq9s2OjilmELHbZYmncURRr3008/IMyc0lkpKhG+wkham6khpVeaBSe7FvtrWC0lOs33gTbSlTa0jXeyCQ=="
+      "publicKey": "7ZlFybOtn8xR0xLsaeNTFGQiWHx8bT2Wv6v3Ybgmmr8=",
+      "signature": "BtcWbZU+6EmNaSAW0iuwPaQabjAJr46lmcs0bI2qfw/otl0gs6yGQWfj6e3sCy67rKPcOP+mfQ6amQ9vmwvSBA=="
     },
     {
       "version": 2,
@@ -512,8 +586,8 @@
       "nextWorkPrice": 1,
       "stateRoot": "eeec938de167f1284a43753874b1ee217633018dfd295d229a9ead122432dd89",
       "nextScheduleHash": "913259463f462132de85ed2e5b78544a6adc6f584d414e90e8e49745a1aafb44",
-      "publicKey": "51M7hmR2AocP/YWxUUiN4/AMvsRph8yLKszWaWjrzoY=",
-      "signature": "jaJUFcpZOCarhKYJHzuDxXIak/wwZnUbyy3ngAu90BCM0C5mQEXVpXTPiSQlLoldRO/qVPMGn/oCvkJmiUGCBA=="
+      "publicKey": "7ZlFybOtn8xR0xLsaeNTFGQiWHx8bT2Wv6v3Ybgmmr8=",
+      "signature": "XNiSBi4rPUBRd5+jyQnWBgJOuDlwvx1z5j6ID0M5O1rAl28/N/LPoYaiILy17Vu3Ql7+RFHsOwB4XdVP6FSkBg=="
     },
     {
       "version": 3,
@@ -529,8 +603,8 @@
       "nextWorkPrice": 1,
       "stateRoot": "eeec938de167f1284a43753874b1ee217633018dfd295d229a9ead122432dd89",
       "nextScheduleHash": "913259463f462132de85ed2e5b78544a6adc6f584d414e90e8e49745a1aafb44",
-      "publicKey": "51M7hmR2AocP/YWxUUiN4/AMvsRph8yLKszWaWjrzoY=",
-      "signature": "xFkFkXjzw21xPkNfemu5sCueQxIUKq1mh1R+vzO/iDAtPPg0I1yfBS/d7rpbwJj+odNKmU3u0OKeR5bPqqIVBA=="
+      "publicKey": "7ZlFybOtn8xR0xLsaeNTFGQiWHx8bT2Wv6v3Ybgmmr8=",
+      "signature": "OXjaCloI6LyozQQWhv3ePh6AyD6xN1MpMrFz4c7wfmxSOnPgCglQPRBYNU9j+6B2pDGVm2YestYHH9KVJLZdAA=="
     },
     {
       "version": 3,
@@ -582,6 +656,74 @@
       "nextScheduleHash": "913259463f462132de85ed2e5b78544a6adc6f584d414e90e8e49745a1aafb44",
       "publicKey": "7ZlFybOtn8xR0xLsaeNTFGQiWHx8bT2Wv6v3Ybgmmg==",
       "signature": "+kH7XqJRwG19Xbp3m4dTe3pOP+YSR0xusCdI0gKxn6IzyLeML9AKl705lpM+j7aOHz2noxPCuKEsFuHWIf48BQ=="
+    },
+    {
+      "version": 3,
+      "chainIdentifier": 1,
+      "hash": "4c9c231af08247b89249e1b077d9d70ef9dea300e1ad3337aa8023d10dac1427",
+      "previousHash": "7a401851e55fea7824a3ac1a526a57eef0f009ed1efb10bf0d7ac7f10ef07303",
+      "height": 6,
+      "timestamp": 1638055250,
+      "dataHash": "f728651440d26161e031f26d1ad388eb5851d57c13955e0b6945d642c0988f43",
+      "contentHash": "77458f7d335727b73337f95d49162a279bca4a3dca5f0a008aa77fc9a63079fc",
+      "changesHash": "d77b7b63add89fc85773f7bde20fc1d23e7cc8ee0c720ce465a071a4da7412aa",
+      "nextFusionPrice": 1,
+      "nextWorkPrice": 1,
+      "stateRoot": "eeec938de167f1284a43753874b1ee217633018dfd295d229a9ead122432dd89",
+      "nextScheduleHash": "913259463f462132de85ed2e5b78544a6adc6f584d414e90e8e49745a1aafb44",
+      "publicKey": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+      "signature": "WGZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmYBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+    },
+    {
+      "version": 3,
+      "chainIdentifier": 1,
+      "hash": "4c9c231af08247b89249e1b077d9d70ef9dea300e1ad3337aa8023d10dac1427",
+      "previousHash": "7a401851e55fea7824a3ac1a526a57eef0f009ed1efb10bf0d7ac7f10ef07303",
+      "height": 6,
+      "timestamp": 1638055250,
+      "dataHash": "f728651440d26161e031f26d1ad388eb5851d57c13955e0b6945d642c0988f43",
+      "contentHash": "77458f7d335727b73337f95d49162a279bca4a3dca5f0a008aa77fc9a63079fc",
+      "changesHash": "d77b7b63add89fc85773f7bde20fc1d23e7cc8ee0c720ce465a071a4da7412aa",
+      "nextFusionPrice": 1,
+      "nextWorkPrice": 1,
+      "stateRoot": "eeec938de167f1284a43753874b1ee217633018dfd295d229a9ead122432dd89",
+      "nextScheduleHash": "913259463f462132de85ed2e5b78544a6adc6f584d414e90e8e49745a1aafb44",
+      "publicKey": "7v///////////////////////////////////////38=",
+      "signature": "WGZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmYBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+    },
+    {
+      "version": 3,
+      "chainIdentifier": 1,
+      "hash": "4c9c231af08247b89249e1b077d9d70ef9dea300e1ad3337aa8023d10dac1427",
+      "previousHash": "7a401851e55fea7824a3ac1a526a57eef0f009ed1efb10bf0d7ac7f10ef07303",
+      "height": 6,
+      "timestamp": 1638055250,
+      "dataHash": "f728651440d26161e031f26d1ad388eb5851d57c13955e0b6945d642c0988f43",
+      "contentHash": "77458f7d335727b73337f95d49162a279bca4a3dca5f0a008aa77fc9a63079fc",
+      "changesHash": "d77b7b63add89fc85773f7bde20fc1d23e7cc8ee0c720ce465a071a4da7412aa",
+      "nextFusionPrice": 1,
+      "nextWorkPrice": 1,
+      "stateRoot": "eeec938de167f1284a43753874b1ee217633018dfd295d229a9ead122432dd89",
+      "nextScheduleHash": "913259463f462132de85ed2e5b78544a6adc6f584d414e90e8e49745a1aafb44",
+      "publicKey": "7ZlFybOtn8xR0xLsaeNTFGQiWHx8bT2Wv6v3Ybgmmr8=",
+      "signature": "7v///////////////////////////////////////38q+wrQ3DDc/bBy5i4LgnuHY3+bgTN4Nun+fn9HXrX1AA=="
+    },
+    {
+      "version": 3,
+      "chainIdentifier": 1,
+      "hash": "4c9c231af08247b89249e1b077d9d70ef9dea300e1ad3337aa8023d10dac1427",
+      "previousHash": "7a401851e55fea7824a3ac1a526a57eef0f009ed1efb10bf0d7ac7f10ef07303",
+      "height": 6,
+      "timestamp": 1638055250,
+      "dataHash": "f728651440d26161e031f26d1ad388eb5851d57c13955e0b6945d642c0988f43",
+      "contentHash": "77458f7d335727b73337f95d49162a279bca4a3dca5f0a008aa77fc9a63079fc",
+      "changesHash": "d77b7b63add89fc85773f7bde20fc1d23e7cc8ee0c720ce465a071a4da7412aa",
+      "nextFusionPrice": 1,
+      "nextWorkPrice": 1,
+      "stateRoot": "eeec938de167f1284a43753874b1ee217633018dfd295d229a9ead122432dd89",
+      "nextScheduleHash": "913259463f462132de85ed2e5b78544a6adc6f584d414e90e8e49745a1aafb44",
+      "publicKey": "7ZlFybOtn8xR0xLsaeNTFGQiWHx8bT2Wv6v3Ybgmmr8=",
+      "signature": "nXQOzaJf89bExnyJ7PYSQBcJqaKYzrdhbtcwPkgt+GZVukTX575mJ33P5hF+eWpprXEuHtC1SUjuItu0VFNECg=="
     },
     {
       "version": 3,
@@ -4031,8 +4173,8 @@
       "nextWorkPrice": 1,
       "stateRoot": "6802ddb13bfe1a33f71bc359400f59f9419379686778bf612e825b6de66980cc",
       "nextScheduleHash": "913259463f462132de85ed2e5b78544a6adc6f584d414e90e8e49745a1aafb44",
-      "publicKey": "51M7hmR2AocP/YWxUUiN4/AMvsRph8yLKszWaWjrzoY=",
-      "signature": "HO9IT5vHiz2pIpmbqOFbc8OAQeo7TJDu3U+6yy9GKwJNq5U00wKKpwFx9pOpOZyOasrxMazzvwZ0ysZiEu61DQ=="
+      "publicKey": "7ZlFybOtn8xR0xLsaeNTFGQiWHx8bT2Wv6v3Ybgmmr8=",
+      "signature": "OhvMYXv7fjEoCsTky7+aYmSG6rn9TCpB9aUCquiyDuPz3lpQ1hKNMpnDDXmu+maGsZwCt0352kQDLP9cI9KQBQ=="
     }
   ],
   "cases": [
@@ -4173,6 +4315,38 @@
       "header": 11
     },
     {
+      "name": "header-key-identity",
+      "purpose": "an identity public key is accepted: signature (B, 1) verifies for any message",
+      "check": "header",
+      "expect": "accept",
+      "schedule": "d30-T-identity-key",
+      "header": 12
+    },
+    {
+      "name": "header-key-non-canonical",
+      "purpose": "a non-canonical encoding of the identity key is accepted",
+      "check": "header",
+      "expect": "accept",
+      "schedule": "d30-T-non-canonical-key",
+      "header": 13
+    },
+    {
+      "name": "header-r-non-canonical",
+      "purpose": "a signature whose R is a non-canonical encoding is rejected, as R is compared as bytes",
+      "check": "header",
+      "expect": "ErrSignature",
+      "schedule": "d30-T",
+      "header": 14
+    },
+    {
+      "name": "header-mixed-order",
+      "purpose": "a signature whose R carries a small-order component is rejected, as verification is cofactorless",
+      "check": "header",
+      "expect": "ErrSignature",
+      "schedule": "d30-T",
+      "header": 15
+    },
+    {
       "name": "d30-slot9-direct",
       "purpose": "21 distinct signers of one tick make the first header directly final",
       "check": "finality",
@@ -4181,10 +4355,6 @@
         "d30-T"
       ],
       "run": [
-        12,
-        13,
-        14,
-        15,
         16,
         17,
         18,
@@ -4201,7 +4371,11 @@
         29,
         30,
         31,
-        32
+        32,
+        33,
+        34,
+        35,
+        36
       ],
       "directlyFinal": 0
     },
@@ -4214,41 +4388,6 @@
         "d30-T"
       ],
       "run": [
-        12,
-        13,
-        14,
-        15,
-        16,
-        17,
-        18,
-        19,
-        20,
-        21,
-        22,
-        23,
-        24,
-        25,
-        26,
-        27,
-        28,
-        29,
-        30,
-        31
-      ]
-    },
-    {
-      "name": "d30-slot10-in-tick",
-      "purpose": "slot 10 has only 20 signers left in its tick",
-      "check": "finality",
-      "expect": "ErrNotFinal",
-      "schedules": [
-        "d30-T",
-        "d30-T1"
-      ],
-      "run": [
-        13,
-        14,
-        15,
         16,
         17,
         18,
@@ -4265,7 +4404,42 @@
         29,
         30,
         31,
-        32
+        32,
+        33,
+        34,
+        35
+      ]
+    },
+    {
+      "name": "d30-slot10-in-tick",
+      "purpose": "slot 10 has only 20 signers left in its tick",
+      "check": "finality",
+      "expect": "ErrNotFinal",
+      "schedules": [
+        "d30-T",
+        "d30-T1"
+      ],
+      "run": [
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36
       ]
     },
     {
@@ -4278,10 +4452,6 @@
         "d30-T1"
       ],
       "run": [
-        13,
-        14,
-        15,
-        16,
         17,
         18,
         19,
@@ -4303,11 +4473,11 @@
         35,
         36,
         37,
-        9,
         38,
         39,
         40,
         41,
+        9,
         42,
         43,
         44,
@@ -4318,7 +4488,11 @@
         49,
         50,
         51,
-        52
+        52,
+        53,
+        54,
+        55,
+        56
       ],
       "directlyFinal": 20
     },
@@ -4332,10 +4506,6 @@
         "d30-T1"
       ],
       "run": [
-        13,
-        14,
-        15,
-        16,
         17,
         18,
         19,
@@ -4357,11 +4527,11 @@
         35,
         36,
         37,
-        9,
         38,
         39,
         40,
         41,
+        9,
         42,
         43,
         44,
@@ -4371,7 +4541,11 @@
         48,
         49,
         50,
-        51
+        51,
+        52,
+        53,
+        54,
+        55
       ]
     },
     {
@@ -4383,26 +4557,26 @@
         "d30-T"
       ],
       "run": [
-        53,
-        54,
-        55,
-        56,
         57,
-        0,
         58,
         59,
         60,
-        12,
-        13,
-        14,
-        15,
+        61,
+        0,
+        62,
+        63,
+        64,
         16,
         17,
         18,
         19,
         20,
         21,
-        22
+        22,
+        23,
+        24,
+        25,
+        26
       ]
     },
     {
@@ -4414,10 +4588,10 @@
         "d3-T"
       ],
       "run": [
-        61,
-        62,
-        63,
-        64
+        65,
+        66,
+        67,
+        68
       ],
       "directlyFinal": 0
     },
@@ -4430,9 +4604,9 @@
         "d3-T"
       ],
       "run": [
-        61,
-        62,
-        63
+        65,
+        66,
+        67
       ]
     },
     {
@@ -4444,10 +4618,6 @@
         "d3-T"
       ],
       "run": [
-        65,
-        66,
-        67,
-        68,
         69,
         70,
         71,
@@ -4463,7 +4633,11 @@
         81,
         82,
         83,
-        84
+        84,
+        85,
+        86,
+        87,
+        88
       ]
     },
     {
@@ -4475,8 +4649,8 @@
         "d2-T"
       ],
       "run": [
-        85,
-        86
+        89,
+        90
       ],
       "directlyFinal": 0
     },
@@ -4489,7 +4663,7 @@
         "d2-T"
       ],
       "run": [
-        85
+        89
       ]
     },
     {
@@ -4501,7 +4675,7 @@
         "d1-T"
       ],
       "run": [
-        87
+        91
       ],
       "directlyFinal": 0
     },
@@ -4515,10 +4689,6 @@
         "d30-T1"
       ],
       "run": [
-        13,
-        14,
-        15,
-        16,
         17,
         18,
         19,
@@ -4535,7 +4705,11 @@
         30,
         31,
         32,
-        33
+        33,
+        34,
+        35,
+        36,
+        37
       ]
     },
     {
@@ -4547,10 +4721,6 @@
         "d30-T"
       ],
       "run": [
-        13,
-        14,
-        15,
-        16,
         17,
         18,
         19,
@@ -4572,11 +4742,11 @@
         35,
         36,
         37,
-        9,
         38,
         39,
         40,
         41,
+        9,
         42,
         43,
         44,
@@ -4587,7 +4757,11 @@
         49,
         50,
         51,
-        52
+        52,
+        53,
+        54,
+        55,
+        56
       ]
     },
     {
@@ -4599,10 +4773,6 @@
         "d30-T"
       ],
       "run": [
-        88,
-        89,
-        90,
-        91,
         92,
         93,
         94,
@@ -4619,7 +4789,11 @@
         105,
         106,
         107,
-        108
+        108,
+        109,
+        110,
+        111,
+        112
       ]
     },
     {
@@ -4632,10 +4806,6 @@
         "d30-T1"
       ],
       "run": [
-        109,
-        110,
-        111,
-        112,
         113,
         114,
         115,
@@ -4672,7 +4842,11 @@
         146,
         147,
         148,
-        149
+        149,
+        150,
+        151,
+        152,
+        153
       ]
     },
     {
@@ -4684,13 +4858,9 @@
         "d30-T"
       ],
       "run": [
-        12,
-        13,
-        14,
         16,
         17,
         18,
-        19,
         20,
         21,
         22,
@@ -4703,7 +4873,11 @@
         29,
         30,
         31,
-        32
+        32,
+        33,
+        34,
+        35,
+        36
       ]
     },
     {
@@ -4715,14 +4889,10 @@
         "d30-T"
       ],
       "run": [
-        12,
-        13,
-        14,
-        15,
-        150,
-        151,
-        152,
-        153,
+        16,
+        17,
+        18,
+        19,
         154,
         155,
         156,
@@ -4735,7 +4905,11 @@
         163,
         164,
         165,
-        166
+        166,
+        167,
+        168,
+        169,
+        170
       ]
     },
     {
@@ -4747,10 +4921,6 @@
         "d30-T"
       ],
       "run": [
-        12,
-        13,
-        14,
-        15,
         16,
         17,
         18,
@@ -4767,7 +4937,11 @@
         29,
         30,
         31,
-        167
+        32,
+        33,
+        34,
+        35,
+        171
       ]
     },
     {
@@ -4780,10 +4954,6 @@
         "p60-T1"
       ],
       "run": [
-        168,
-        169,
-        170,
-        171,
         172,
         173,
         174,
@@ -4800,7 +4970,11 @@
         185,
         186,
         187,
-        188
+        188,
+        189,
+        190,
+        191,
+        192
       ],
       "directlyFinal": 0
     },
@@ -4814,10 +4988,6 @@
         "p60-T1"
       ],
       "run": [
-        189,
-        190,
-        191,
-        192,
         193,
         194,
         195,
@@ -4835,7 +5005,11 @@
         207,
         208,
         209,
-        210
+        210,
+        211,
+        212,
+        213,
+        214
       ],
       "directlyFinal": 1
     },
@@ -4870,7 +5044,7 @@
       "purpose": "a listed block under the committed content is accepted",
       "check": "accountBlock",
       "expect": "accept",
-      "header": 211,
+      "header": 215,
       "content": [
         {
           "address": "z1qpd5usce2j72q2k8nnuh78s4jrvsprw68xna0h",
@@ -4921,7 +5095,7 @@
       "purpose": "a content list missing an entry no longer hashes to the header's content hash",
       "check": "accountBlock",
       "expect": "ErrContentHash",
-      "header": 211,
+      "header": 215,
       "content": [
         {
           "address": "z1qplygh4k2zq7a6ks45crwmjgqxtyuzl844vngc",
@@ -4967,7 +5141,7 @@
       "purpose": "a valid block the content does not list is rejected",
       "check": "accountBlock",
       "expect": "ErrNotInContent",
-      "header": 211,
+      "header": 215,
       "content": [
         {
           "address": "z1qpd5usce2j72q2k8nnuh78s4jrvsprw68xna0h",
@@ -5018,7 +5192,7 @@
       "purpose": "a listed block whose amount changed under its hash is rejected",
       "check": "accountBlock",
       "expect": "ErrBlockHash",
-      "header": 211,
+      "header": 215,
       "content": [
         {
           "address": "z1qpd5usce2j72q2k8nnuh78s4jrvsprw68xna0h",
@@ -5065,11 +5239,62 @@
       }
     },
     {
+      "name": "block-negative-amount",
+      "purpose": "a listed block whose amount sign was flipped keeps its hash and is rejected",
+      "check": "accountBlock",
+      "expect": "ErrBlockHash",
+      "header": 215,
+      "content": [
+        {
+          "address": "z1qpd5usce2j72q2k8nnuh78s4jrvsprw68xna0h",
+          "hash": "7ae610515a7bc72d9541831f7f2ad67dec9c25b29ceb4a78b1fdd56e4d87e18a",
+          "height": 1
+        },
+        {
+          "address": "z1qplygh4k2zq7a6ks45crwmjgqxtyuzl844vngc",
+          "hash": "b5dd14f38ef0f5d3e2d3af68de393b997077cd4ae4c94765c9b5e219799e64d1",
+          "height": 1
+        },
+        {
+          "address": "z1qzz9p4w8m2uwzlg49h8cytlrfgeq8gq6fuaq8g",
+          "hash": "4861b5ab678082ea09162d15f67ef5198b69412375c46dcd74ec5a5b8a13daea",
+          "height": 1
+        }
+      ],
+      "block": {
+        "version": 1,
+        "chainIdentifier": 1,
+        "blockType": 2,
+        "hash": "7ae610515a7bc72d9541831f7f2ad67dec9c25b29ceb4a78b1fdd56e4d87e18a",
+        "previousHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "height": 1,
+        "momentumAcknowledged": {
+          "hash": "0000000000000000000000000000000000000000000000000000000000000000",
+          "height": 0
+        },
+        "address": "z1qpd5usce2j72q2k8nnuh78s4jrvsprw68xna0h",
+        "toAddress": "z1qz96zh2nq0u5chz6e3fjv2fplu3wch8pxamv40",
+        "amount": "-2000",
+        "tokenStandard": "zts1znnxxxxxxxxxxxxx9z4ulx",
+        "fromBlockHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "descendantBlocks": [],
+        "data": null,
+        "fusedPlasma": 0,
+        "difficulty": 0,
+        "nonce": "0000000000000000",
+        "basePlasma": 0,
+        "usedPlasma": 0,
+        "changesHash": "0000000000000000000000000000000000000000000000000000000000000000",
+        "publicKey": null,
+        "signature": null
+      }
+    },
+    {
       "name": "block-null-entry",
       "purpose": "a null content entry is rejected without a panic",
       "check": "accountBlock",
       "expect": "ErrContentHash",
-      "header": 211,
+      "header": 215,
       "content": [
         null,
         {
@@ -5116,7 +5341,7 @@
       "purpose": "a balance leaf proves against the header's state root",
       "check": "state",
       "expect": "accept",
-      "header": 212,
+      "header": 216,
       "key": "AwB+RF62UIHu6tCtMDduSAGWTgvnAwQGYxjGMYxjGMY=",
       "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+o=",
       "proof": "AcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAzYIb6WowDG/zytDJDyQSq6zOlVi3yO4A1+9ndlsEHI3HUGAazosWBvp2uxHNinHGk4MxTunisgri9FJALqLPxA=="
@@ -5126,7 +5351,7 @@
       "purpose": "a key outside the tree proves absent",
       "check": "state",
       "expect": "accept",
-      "header": 212,
+      "header": 216,
       "key": "AwCEUNXH2rjhfRUtz4Iv40oyA6AaAxTmYxjGMYxjGMY=",
       "absent": true,
       "proof": "AsAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAzYIb6WowDG/zytDJDyQSq6zOlVi3yO4A1+9ndlsEHI3HUGAazosWBvp2uxHNinHGk4MxTunisgri9FJALqLPxEfIYyroiCplO41oVs841DNhFIqNVF1J6BxiVLUkvP31AAAAIPl4LvwztULx1Rtv9BhE6Gn0Vhpj+Oxe4VJI4ss7HxLW"
@@ -5136,7 +5361,7 @@
       "purpose": "a proof against a root with one changed leaf is rejected",
       "check": "state",
       "expect": "ErrStateProof",
-      "header": 213,
+      "header": 217,
       "key": "AwB+RF62UIHu6tCtMDduSAGWTgvnAwQGYxjGMYxjGMY=",
       "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+o=",
       "proof": "AcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAzYIb6WowDG/zytDJDyQSq6zOlVi3yO4A1+9ndlsEHI3HUGAazosWBvp2uxHNinHGk4MxTunisgri9FJALqLPxA=="
@@ -5146,7 +5371,7 @@
       "purpose": "a version-2 header has no state root to prove against",
       "check": "state",
       "expect": "ErrVersion",
-      "header": 214,
+      "header": 218,
       "key": "AwB+RF62UIHu6tCtMDduSAGWTgvnAwQGYxjGMYxjGMY=",
       "value": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA+o=",
       "proof": "AcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAzYIb6WowDG/zytDJDyQSq6zOlVi3yO4A1+9ndlsEHI3HUGAazosWBvp2uxHNinHGk4MxTunisgri9FJALqLPxA=="
