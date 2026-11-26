@@ -128,6 +128,8 @@ var unhashedFieldMomentums = []struct {
 	{"v1 next work price", nom.Momentum{Version: 1, Height: 5, NextWorkPrice: 1}},
 	{"v1 state root", nom.Momentum{Version: 1, Height: 5, StateRoot: types.NewHash([]byte("root"))}},
 	{"v2 state root", nom.Momentum{Version: 2, Height: 5, StateRoot: types.NewHash([]byte("root"))}},
+	{"v1 next schedule hash", nom.Momentum{Version: 1, Height: 5, NextScheduleHash: types.NewHash([]byte("schedule"))}},
+	{"v2 next schedule hash", nom.Momentum{Version: 2, Height: 5, NextScheduleHash: types.NewHash([]byte("schedule"))}},
 }
 
 func TestCheckUnhashedFields(t *testing.T) {
@@ -144,7 +146,7 @@ func TestCheckUnhashedFields(t *testing.T) {
 	}{
 		{"v1 with every field zero", nom.Momentum{Version: 1}},
 		{"v2 with both prices", nom.Momentum{Version: 2, NextFusionPrice: 1, NextWorkPrice: 2}},
-		{"v3 with prices and state root", nom.Momentum{Version: 3, NextFusionPrice: 1, NextWorkPrice: 2, StateRoot: root}},
+		{"v3 with prices, state root and next schedule hash", nom.Momentum{Version: 3, NextFusionPrice: 1, NextWorkPrice: 2, StateRoot: root, NextScheduleHash: types.NewHash([]byte("schedule"))}},
 	}
 	for _, test := range accepted {
 		m := test.momentum

@@ -153,6 +153,50 @@ func (cs *consensus) VerifyMomentumProducerAt(frontier types.HashHeight, momentu
 	return false, nil
 }
 
+// scheduleOf returns the schedule of tick from producers, which must
+// hold exactly nodeCount addresses in slot order. It copies producers.
+func scheduleOf(tick uint64, producers []types.Address, nodeCount int) (*nom.ProducerSchedule, error) {
+	if len(producers) != nodeCount {
+		return nil, errors.Errorf("election of tick %d has %d producers, want %d", tick, len(producers), nodeCount)
+	}
+	return &nom.ProducerSchedule{
+		Tick:      tick,
+		Producers: append([]types.Address(nil), producers...),
+	}, nil
+}
+
+func (cs *consensus) NextScheduleAt(previous types.HashHeight, timestamp time.Time) (*nom.ProducerSchedule, error) {
+	store := cs.chain.GetMomentumStore(previous)
+	if store == nil {
+		return nil, errors.Errorf("no momentum store at %v", previous)
+	}
+	if timestamp.Before(cs.electionManager.GenesisTime) {
+		return nil, ErrElectionBeforeGenesis
+	}
+	next := cs.electionManager.ToTick(timestamp) + 1
+	election, err := cs.electionManager.electionByTickAt(store, next)
+	if err != nil {
+		return nil, err
+	}
+	addresses := make([]types.Address, 0, len(election.Producers))
+	for _, event := range election.Producers {
+		addresses = append(addresses, event.Producer)
+	}
+	return scheduleOf(next, addresses, int(cs.electionManager.NodeCount))
+}
+
+func (cs *consensus) StoredNextSchedule(timestamp time.Time) (*nom.ProducerSchedule, error) {
+	if timestamp.Before(cs.electionManager.GenesisTime) {
+		return nil, ErrElectionBeforeGenesis
+	}
+	next := cs.electionManager.ToTick(timestamp) + 1
+	data, err := cs.electionManager.storedElectionByTickAt(cs.chain.GetFrontierMomentumStore(), next)
+	if err != nil {
+		return nil, err
+	}
+	return scheduleOf(next, data.Producers, int(cs.electionManager.NodeCount))
+}
+
 func (cs *consensus) Init() error {
 	return nil
 }

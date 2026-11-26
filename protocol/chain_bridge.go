@@ -501,9 +501,12 @@ func (c chainBridge) insertChain(momentums []*nom.DetailedMomentum, moved *bool)
 			return refuseBatch(batch, start, &BatchRejected{Verdict: downloader.ErrBatchInconclusive, Cause: errors.Errorf("won't insert side-chain which is not longer")})
 		}
 
-		// Everything that can be checked before any canonical momentum is
-		// removed is checked here, so that a rollback costs the sender at
-		// least a momentum the elected producer signed.
+		// The checks below run before any canonical momentum is
+		// removed, so that a rollback costs the sender at least a
+		// momentum the elected producer signed. The head's
+		// ChangesHash, StateRoot and NextScheduleHash are checked
+		// after the rollback, by MomentumTransaction during
+		// insertion.
 		//
 		// Every candidate has to be internally consistent.
 		for index, detailed := range momentums {

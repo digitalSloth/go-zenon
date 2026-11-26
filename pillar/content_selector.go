@@ -78,19 +78,21 @@ const listPrefixAllowance = 16
 // AccountBlocks are populated.
 func worstCaseMomentumHeaderSize() int {
 	m := &nom.Momentum{
-		Version:         2,
-		ChainIdentifier: ^uint64(0),
-		Hash:            types.Hash{0xff},
-		PreviousHash:    types.Hash{0xff},
-		Height:          ^uint64(0),
-		TimestampUnix:   ^uint64(0),
-		Data:            []byte{},
-		Content:         nom.MomentumContent{},
-		ChangesHash:     types.Hash{0xff},
-		PublicKey:       make([]byte, 32),
-		Signature:       make([]byte, 64),
-		NextFusionPrice: ^uint64(0),
-		NextWorkPrice:   ^uint64(0),
+		Version:          nom.StateRootMomentumVersion,
+		ChainIdentifier:  ^uint64(0),
+		Hash:             types.Hash{0xff},
+		PreviousHash:     types.Hash{0xff},
+		Height:           ^uint64(0),
+		TimestampUnix:    ^uint64(0),
+		Data:             []byte{},
+		Content:          nom.MomentumContent{},
+		ChangesHash:      types.Hash{0xff},
+		PublicKey:        make([]byte, 32),
+		Signature:        make([]byte, 64),
+		NextFusionPrice:  ^uint64(0),
+		NextWorkPrice:    ^uint64(0),
+		StateRoot:        types.Hash{0xff},
+		NextScheduleHash: types.Hash{0xff},
 	}
 	encoded, err := rlp.EncodeToBytes(m)
 	if err != nil {
