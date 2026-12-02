@@ -578,23 +578,11 @@ func NewReadOnlyLevelDBManager(dir string) (Manager, error) {
 	if err != nil {
 		return nil, err
 	}
-	l1Cache, err := lru.New(l1CacheSize)
+	m, err := newLDBManager(dir, ldb)
 	if err != nil {
 		return nil, err
 	}
-	l2Cache, err := lru.New(l2CacheSize)
-	if err != nil {
-		return nil, err
-	}
-	return &ldbManager{
-		location: dir,
-		l1Cache:  l1Cache,
-		l2Cache:  l2Cache,
-		ldb:      ldb,
-		write: func(batch *leveldb.Batch) error {
-			return ldb.Write(batch, nil)
-		},
-	}, nil
+	return m, nil
 }
 
 func (m *ldbManager) Frontier() DB {

@@ -24,7 +24,7 @@ func startChain(t *testing.T, chainDir, cacheDir string, genesisConfig *genesis.
 	common.FailIfErr(t, err)
 	cacheManager, err := cache.NewCacheDBManager(cacheDir)
 	common.FailIfErr(t, err)
-	c := chain.NewChain(chainManager, cacheManager, genesis.NewGenesis(genesisConfig))
+	c := chain.NewChain(chainManager, cacheManager, genesis.NewGenesis(genesisConfig), t.TempDir(), false)
 	initErr := c.Init()
 	common.FailIfErr(t, c.Stop())
 	return initErr
@@ -151,7 +151,7 @@ func TestChainInitFailsWhenSporkAddressBindingIsNotPersisted(t *testing.T) {
 	cacheManager, err := cache.NewCacheDBManager(t.TempDir())
 	common.FailIfErr(t, err)
 	putErr := errors.New("injected metadata write failure")
-	c := chain.NewChain(failingMetadataManager{Manager: chainManager, err: putErr}, cacheManager, genesis.NewGenesis(g.EmbeddedGenesis))
+	c := chain.NewChain(failingMetadataManager{Manager: chainManager, err: putErr}, cacheManager, genesis.NewGenesis(g.EmbeddedGenesis), t.TempDir(), false)
 	initErr := c.Init()
 	common.FailIfErr(t, c.Stop())
 
