@@ -757,6 +757,69 @@ func TestNodeTreeRefusesMissingReferencedNodes(t *testing.T) {
 	}
 }
 
+func TestNodeTreeClusteredEditsMatchRebuild(t *testing.T) {
+	const rounds = 1000
+	const membersPerCluster = 8
+	rng := rand.New(rand.NewSource(19034))
+	nt := newMemNodeTree(t)
+	compact := NewCompactTree()
+	values := make(map[types.Hash][]byte)
+
+	// Draw edits from a bounded key set with shared prefixes. Repeated
+	// inserts and deletes exercise both path splitting and recompression.
+	var paths [5 * membersPerCluster]types.Hash
+	for i := range paths {
+		_, _ = rng.Read(paths[i][:])
+		paths[i][0] = 0x66
+		paths[i][1] = byte(i / membersPerCluster)
+		paths[i][2] = byte(i % membersPerCluster)
+	}
+
+	rootID := zeroHash
+	for round := 1; round <= rounds; round++ {
+		inserts := make(map[types.Hash][]byte)
+		deletes := make(map[types.Hash]bool)
+		for count := rng.Intn(5) + 1; count > 0; count-- {
+			path := paths[rng.Intn(len(paths))]
+			if rng.Intn(3) == 0 {
+				delete(inserts, path)
+				deletes[path] = true
+				delete(values, path)
+				compact.Delete(Path(path))
+				continue
+			}
+			value := []byte{byte(round >> 8), byte(round), byte(count)}
+			inserts[path] = value
+			delete(deletes, path)
+			values[path] = value
+			compact.Insert(Path(path), value)
+		}
+
+		ctx := &commitCtx{
+			ldb: nt.ldb, batch: new(leveldb.Batch), pending: make(map[types.Hash][]byte),
+			rc: &refcountAccum{ldb: nt.ldb},
+		}
+		nextID, actual, err := ctx.applyChanges(rootID, 0, inserts, deletes)
+		if err != nil {
+			t.Fatalf("round %d: apply clustered edits: %v", round, err)
+		}
+		common.FailIfErr(t, nt.ldb.Write(ctx.batch, nil))
+		rootID = nextID
+
+		rebuildPaths := make([]Path, 0, len(values))
+		rebuildValues := make([][]byte, 0, len(values))
+		for path, value := range values {
+			rebuildPaths = append(rebuildPaths, Path(path))
+			rebuildValues = append(rebuildValues, value)
+		}
+		rebuilt, err := RootOfLeaves(rebuildPaths, rebuildValues)
+		common.FailIfErr(t, err)
+		if compactRoot := compact.Root(); actual != rebuilt || actual != compactRoot {
+			t.Fatalf("round %d: node root %v, rebuilt root %v, compact root %v", round, actual, rebuilt, compactRoot)
+		}
+	}
+}
+
 // TestNodeTreeProveEmpty verifies that Prove on an empty nodeTree returns a valid absence proof
 // that matches the leaf-set Tree and verifies against VerifyAbsence.
 func TestNodeTreeProveEmpty(t *testing.T) {
