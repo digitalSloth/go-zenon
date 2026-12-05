@@ -158,6 +158,9 @@ func GetBasePlasmaForAccountBlock(context vm_context.AccountVmContext, block *no
 		// disagree with the MA-height check for historical blocks.
 		return constants.AccountBlockBasePlasma, nil
 	} else {
+		if block.ToAddress == types.SettlementContract && len(block.Data) > constants.MaxDataLength {
+			return 0, verifier.ErrABDataTooBig
+		}
 		if method, err := embedded.GetEmbeddedMethod(context, block.ToAddress, block.Data); err == constants.ErrNotContractAddress {
 			if len(block.Data) > constants.MaxDataLength {
 				return 0, verifier.ErrABDataTooBig

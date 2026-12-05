@@ -321,7 +321,7 @@ func TestSettleNextFeeEpoch_RelayPauseBlocksThenReleases(t *testing.T) {
 	seedPending(t, storage, 0, "pillar-a", 101)
 	seedEpoch(t, storage, 0, 0)
 	seedCollected(t, storage, 101)
-	common.FailIfErr(t, (&definition.PauseState{RelayPaused: true}).SaveDomain(storage, 6))
+	common.FailIfErr(t, (&definition.PauseState{RelayPaused: true}).SaveGlobal(storage))
 
 	burn, err := settleNextFeeEpoch(storage, feeEpochLen, feeTestPillars())
 	common.FailIfErr(t, err)
@@ -340,7 +340,8 @@ func TestSettleNextFeeEpoch_RelayPauseBlocksThenReleases(t *testing.T) {
 	expectBig(t, "credited while paused", counters.TotalFeesCredited, 0)
 	expectBig(t, "deposit while paused", depositOf(t, storage, feeTestAddress(0xA1)), 0)
 
-	common.FailIfErr(t, (&definition.PauseState{}).SaveDomain(storage, 6))
+	common.FailIfErr(t, (&definition.PauseState{}).SaveGlobal(storage))
+	common.FailIfErr(t, (&definition.PauseState{RelayPaused: true}).SaveDomain(storage, 7))
 	burn, err = settleNextFeeEpoch(storage, feeEpochLen, feeTestPillars())
 	common.FailIfErr(t, err)
 	expectBig(t, "burn after unpause", burn, 30)
@@ -2208,8 +2209,13 @@ func newRelayFixture(t *testing.T, maxBatch, totalDeposited int64, msgs ...wmsg)
 	storage := feeTestStorage()
 	elements := encodeAll(msgs...)
 	tree := buildTestTree(elements)
+	lastInput := uint64(0)
+	for _, msg := range msgs {
+		lastInput = max(lastInput, msg.input)
+	}
 	common.FailIfErr(t, (&definition.BatchEntry{
 		BatchEntryKey:    definition.BatchEntryKey{DomainId: relayDomain, BatchId: relayBatch},
+		LastInputSeq:     lastInput,
 		OutboxRoot:       tree.root(),
 		FinalizeAtHeight: relayFinalizeAt,
 		AssetFlowSummary: flowSummary(flowEntry(znnAssetId(), 150, 140)),
@@ -2474,7 +2480,8 @@ func TestRegisterWithdrawal_TotalsArePerBatchAndAsset(t *testing.T) {
 	tree2 := buildTestTree(second)
 	common.FailIfErr(t, (&definition.BatchEntry{
 		BatchEntryKey: definition.BatchEntryKey{DomainId: relayDomain, BatchId: 1},
-		OutboxRoot:    tree2.root(), FinalizeAtHeight: 1, AssetFlowSummary: flowSummary(),
+		FirstInputSeq: 5, LastInputSeq: 5, OutboxRoot: tree2.root(), FinalizeAtHeight: 1,
+		AssetFlowSummary: flowSummary(flowEntry(znnAssetId(), 0, 100)),
 	}).Save(f.storage))
 	common.FailIfErr(t, registerWithdrawal(f.storage, relayFinalizeAt, relayDomain, 1, second[0], tree2.proof(0)))
 
@@ -2485,16 +2492,37 @@ func TestRegisterWithdrawal_TotalsArePerBatchAndAsset(t *testing.T) {
 	tree3 := buildTestTree(third)
 	common.FailIfErr(t, (&definition.BatchEntry{
 		BatchEntryKey: definition.BatchEntryKey{DomainId: relayDomain, BatchId: 2},
-		OutboxRoot:    tree3.root(), FinalizeAtHeight: 1, AssetFlowSummary: flowSummary(),
+		FirstInputSeq: 6, LastInputSeq: 6, OutboxRoot: tree3.root(), FinalizeAtHeight: 1,
+		AssetFlowSummary: flowSummary(flowEntry(qsrAssetId(), 0, 100)),
 	}).Save(f.storage))
 	common.FailIfErr(t, (&definition.AssetConfig{DomainId: relayDomain, AssetId: qsrAssetId(), MaxBatchWithdrawal: big.NewInt(100)}).Save(f.storage))
 	seedCounters(t, f.storage, relayDomain, qsrAssetId(), 500, 0, 0)
 	common.FailIfErr(t, registerWithdrawal(f.storage, relayFinalizeAt, relayDomain, 2, third[0], tree3.proof(0)))
 }
 
-func TestRegisterWithdrawal_InputIndexOutsideBatchRangeIsAccepted(t *testing.T) {
-	f := newRelayFixture(t, 1000, 500, contractMsg(1<<40, 7, relayRecipientA, 1))
-	common.FailIfErr(t, f.relay(t, relayFinalizeAt, 0))
+func TestWithdrawalPositionInBatch(t *testing.T) {
+	batch := &definition.BatchEntry{FirstInputSeq: 5, LastInputSeq: 8}
+	for _, c := range []struct {
+		index uint64
+		want  bool
+	}{{4, false}, {5, true}, {8, true}, {9, false}} {
+		if got := withdrawalPositionInBatch(batch, c.index); got != c.want {
+			t.Errorf("input index %d: got %v, want %v", c.index, got, c.want)
+		}
+	}
+}
+
+func TestContractWithdrawalLimit(t *testing.T) {
+	summary := flowSummary(flowEntry(znnAssetId(), 40, 30))
+	for _, c := range []struct {
+		asset types.Hash
+		cap   int64
+		want  int64
+	}{{znnAssetId(), 20, 20}, {znnAssetId(), 50, 30}, {qsrAssetId(), 50, 0}} {
+		limit, err := contractWithdrawalLimit(summary, c.asset, big.NewInt(c.cap))
+		common.FailIfErr(t, err)
+		expectBig(t, "contract withdrawal limit", limit, c.want)
+	}
 }
 
 func TestRegisterWithdrawal_ConservationViolation(t *testing.T) {
@@ -2569,6 +2597,10 @@ func releaseFixture(t *testing.T, n int) *relayFixture {
 		msgs[i] = contractMsg(uint64(i), 0, to, int64(i+1))
 	}
 	f := newRelayFixture(t, 1000, 1000, msgs...)
+	batch, err := definition.GetBatchEntry(f.storage, relayDomain, relayBatch)
+	common.FailIfErr(t, err)
+	batch.AssetFlowSummary = flowSummary(flowEntry(znnAssetId(), 0, int64(n)*(int64(n)+1)/2))
+	common.FailIfErr(t, batch.Save(f.storage))
 	for i := range msgs {
 		common.FailIfErr(t, f.relay(t, relayFinalizeAt, i))
 	}
@@ -2689,6 +2721,10 @@ func TestReleaseWithdrawals_MixedAssetsInOrder(t *testing.T) {
 	qsrMsg := contractMsg(1, 0, relayRecipientB, 7)
 	qsrMsg.asset = qsrAssetId()
 	f := newRelayFixture(t, 1000, 1000, contractMsg(0, 0, relayRecipientA, 5), qsrMsg, contractMsg(2, 0, relayRecipientA, 6))
+	batch, err := definition.GetBatchEntry(f.storage, relayDomain, relayBatch)
+	common.FailIfErr(t, err)
+	batch.AssetFlowSummary = flowSummary(flowEntry(qsrAssetId(), 0, 7), flowEntry(znnAssetId(), 150, 11))
+	common.FailIfErr(t, batch.Save(f.storage))
 	common.FailIfErr(t, (&definition.AssetConfig{DomainId: relayDomain, AssetId: qsrAssetId(), MaxBatchWithdrawal: big.NewInt(100)}).Save(f.storage))
 	seedCounters(t, f.storage, relayDomain, qsrAssetId(), 50, 0, 0)
 	for i := 0; i < 3; i++ {
