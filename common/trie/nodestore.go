@@ -488,8 +488,7 @@ func (t *NodeTree) ComputeRoot(previous types.HashHeight, changes db.Patch) (typ
 // commitCtx holds the state for a single Commit: a leveldb batch, a pending-node cache
 // (nodes written to batch but not yet in ldb), and a refcount accumulator.
 // The pending cache is essential: new nodes are added to batch during CoW traversal; if a
-// later step needs to read back a newly-written node (e.g. collectLeaves on a chain-div
-// restructure), it must find it in pending, not ldb.
+// later step needs to read back a newly-written node, it must find it in pending, not ldb.
 type commitCtx struct {
 	ldb     *leveldb.DB
 	batch   *leveldb.Batch
@@ -631,86 +630,77 @@ func (ctx *commitCtx) applyToInternal(
 	deletes map[types.Hash]bool,
 ) (types.Hash, types.Hash, error) {
 	M := node.level
-
-	if M > level {
-		// Single-child chain from `level` to M-1. Get a representative path.
-		repPath, err := ctx.getRepPath(node)
-		if err != nil {
-			return zeroHash, emptyHash, err
-		}
-
-		// Partition changes: those diverging in the chain vs those entering the branch at M.
-		chainDivInserts := map[types.Hash][]byte{}
-		branchInserts := map[types.Hash][]byte{}
-		chainDivDeletes := map[types.Hash]bool{}
-		branchDeletes := map[types.Hash]bool{}
-
-		for path, v := range inserts {
-			if divergeLevelBefore(repPath, path, level, M) < M {
-				chainDivInserts[path] = v
-			} else {
-				branchInserts[path] = v
-			}
-		}
-		for path := range deletes {
-			if divergeLevelBefore(repPath, path, level, M) < M {
-				chainDivDeletes[path] = true
-			} else {
-				branchDeletes[path] = true
-			}
-		}
-
-		if len(chainDivInserts) > 0 {
-			// Some inserts diverge in the chain: restructure.
-			// First apply branch-level changes to get the updated existing subtree.
-			var existingId types.Hash
-			if len(branchInserts) > 0 || len(branchDeletes) > 0 {
-				updatedId, _, err := ctx.applyToInternalAtLevel(node, branchInserts, branchDeletes)
-				if err != nil {
-					return zeroHash, emptyHash, err
-				}
-				existingId = updatedId
-			} else {
-				existingId = node.id()
-			}
-
-			// Collect all leaves from the updated existing subtree.
-			existingLeaves, err := ctx.collectLeaves(existingId)
-			if err != nil {
-				return zeroHash, emptyHash, err
-			}
-			// Merge with chain-diverging inserts; chain-diverging deletes are no-ops.
-			for path, v := range chainDivInserts {
-				existingLeaves[path] = v
-			}
-			if len(existingLeaves) == 0 {
-				return zeroHash, emptyHash, nil
-			}
-			return ctx.buildSubtree(level, existingLeaves)
-		}
-
-		// All changes enter the branch at M.
-		newId, hashAtM, err := ctx.applyToInternalAtLevel(node, branchInserts, branchDeletes)
-		if err != nil {
-			return zeroHash, emptyHash, err
-		}
-		if newId == zeroHash {
-			return zeroHash, emptyHash, nil
-		}
-		// Fold hashAtM from M-1 down to `level` using repPath bits.
-		h := hashAtM
-		for lvl := M - 1; lvl >= level; lvl-- {
-			if pathBit(repPath, lvl) == 0 {
-				h = InternalHash(h, emptyHash)
-			} else {
-				h = InternalHash(emptyHash, h)
-			}
-		}
-		return newId, h, nil
+	if M == level {
+		return ctx.applyToInternalAtLevel(node, inserts, deletes)
+	}
+	if M < level {
+		return zeroHash, emptyHash, ErrCorrupt
 	}
 
-	// level == M.
-	return ctx.applyToInternalAtLevel(node, inserts, deletes)
+	// Group inserts by the first branch they add to the compressed chain.
+	// Deletes that diverge from the chain are already absent.
+	repPath, err := ctx.getRepPath(node)
+	if err != nil {
+		return zeroHash, emptyHash, err
+	}
+	diverging := make([]map[types.Hash][]byte, M-level)
+	branchInserts := map[types.Hash][]byte{}
+	branchDeletes := map[types.Hash]bool{}
+	for path, value := range inserts {
+		at := divergeLevelBefore(repPath, path, level, M)
+		if at == M {
+			branchInserts[path] = value
+			continue
+		}
+		if diverging[at-level] == nil {
+			diverging[at-level] = make(map[types.Hash][]byte)
+		}
+		diverging[at-level][path] = value
+	}
+	for path := range deletes {
+		if divergeLevelBefore(repPath, path, level, M) == M {
+			branchDeletes[path] = true
+		}
+	}
+
+	id := node.id()
+	hash := id
+	if len(branchInserts) != 0 || len(branchDeletes) != 0 {
+		id, hash, err = ctx.applyToInternalAtLevel(node, branchInserts, branchDeletes)
+		if err != nil {
+			return zeroHash, emptyHash, err
+		}
+	}
+
+	// Reuse the existing subtree. Each nonempty bucket builds only the new
+	// sibling at that level. Empty buckets contribute the normal sparse hash.
+	for at := M - 1; at >= level; at-- {
+		siblingID, siblingHash, err := ctx.buildSubtree(at+1, diverging[at-level])
+		if err != nil {
+			return zeroHash, emptyHash, err
+		}
+		leftID, leftHash := id, hash
+		rightID, rightHash := siblingID, siblingHash
+		if pathBit(repPath, at) == 1 {
+			leftID, rightID = rightID, leftID
+			leftHash, rightHash = rightHash, leftHash
+		}
+		if leftID == zeroHash || rightID == zeroHash {
+			// If the compressed subtree and diverging bucket are both empty,
+			// P-EMPTY keeps InternalHash(emptyHash, emptyHash) at emptyHash.
+			// The ID remains zeroHash, with no internal node to store.
+			if id == zeroHash {
+				id = siblingID
+			}
+			hash = InternalHash(leftHash, rightHash)
+			continue
+		}
+		id, hash, err = ctx.makeInternalNode(at, leftID, leftHash, rightID, rightHash)
+		if err != nil {
+			return zeroHash, emptyHash, err
+		}
+	}
+	return id, hash, nil
 }
 
 // applyToInternalAtLevel processes changes at an internal node where level == node.level.
@@ -957,40 +947,6 @@ func (ctx *commitCtx) getRepPathById(id types.Hash) (types.Hash, error) {
 	}
 }
 
-// collectLeaves returns all leaves in the subtree rooted at `id` as path→rawValue.
-func (ctx *commitCtx) collectLeaves(id types.Hash) (map[types.Hash][]byte, error) {
-	result := map[types.Hash][]byte{}
-	if err := ctx.collectLeavesInto(id, result); err != nil {
-		return nil, err
-	}
-	return result, nil
-}
-
-func (ctx *commitCtx) collectLeavesInto(id types.Hash, out map[types.Hash][]byte) error {
-	if id == zeroHash {
-		return nil
-	}
-	raw, err := ctx.loadNode(id)
-	if err != nil {
-		return err
-	}
-	if raw == nil {
-		return nil
-	}
-	switch node := raw.(type) {
-	case *diskLeaf:
-		out[node.path] = node.value
-	case *diskInternal:
-		if err := ctx.collectLeavesInto(node.leftId, out); err != nil {
-			return err
-		}
-		if err := ctx.collectLeavesInto(node.rightId, out); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // Prove returns the raw value (nil if absent) and a compressed-sparse proof for key at
 // the committed version identifier. It reproduces proveLeaves' sibling set by walking the
 // compact on-disk node tree. Returns ErrNoVersion if the height is
@@ -1155,7 +1111,7 @@ func (rc *readCtx) proveFromRoot(rootId types.Hash, targetPath types.Hash, sib *
 		return false, nil, err
 	}
 	if raw == nil {
-		return false, nil, nil
+		return false, nil, ErrCorrupt
 	}
 
 	switch node := raw.(type) {
@@ -1219,7 +1175,7 @@ func (rc *readCtx) proveInternal(node *diskInternal, targetPath types.Hash, sib 
 		return false, nil, err
 	}
 	if raw == nil {
-		return false, nil, nil
+		return false, nil, ErrCorrupt
 	}
 
 	switch child := raw.(type) {

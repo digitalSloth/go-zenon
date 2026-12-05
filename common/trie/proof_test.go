@@ -66,6 +66,15 @@ func TestProofInclusionRoundTrip(t *testing.T) {
 	}
 }
 
+func TestStoredSiblingCanonicality(t *testing.T) {
+	if validStoredSibling(emptyHash) {
+		t.Fatal("the empty digest is implicit")
+	}
+	if !validStoredSibling(types.Hash{1}) {
+		t.Fatal("a nonempty sibling may be stored")
+	}
+}
+
 func TestProofAbsenceRoundTrip(t *testing.T) {
 	kv := map[string][]byte{
 		string(accountKey(0x03, 0x01)): []byte("one"),
