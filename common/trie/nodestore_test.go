@@ -710,6 +710,53 @@ func assertProveIdentical(t *testing.T, nt *NodeTree, lt *Tree, id types.HashHei
 	}
 }
 
+func TestNodeTreeChainUpdatesMatchRebuild(t *testing.T) {
+	nt := newMemNodeTree(t)
+	newContext := func() *commitCtx {
+		return &commitCtx{
+			ldb: nt.ldb, batch: new(leveldb.Batch), pending: make(map[types.Hash][]byte),
+			rc: &refcountAccum{ldb: nt.ldb},
+		}
+	}
+	left, right := types.Hash{0x20}, types.Hash{0x21}
+	initial := newContext()
+	id, _, err := initial.buildSubtree(0, map[types.Hash][]byte{left: {1}, right: {2}})
+	common.FailIfErr(t, err)
+	common.FailIfErr(t, nt.ldb.Write(initial.batch, nil))
+
+	edits := map[types.Hash][]byte{right: {3}, {0x22}: {4}, {0x24}: {5}}
+	_, got, err := newContext().applyChanges(id, 0, edits, map[types.Hash]bool{left: true})
+	common.FailIfErr(t, err)
+	projection := NewCompactTree()
+	paths := make([]Path, 0, len(edits))
+	values := make([][]byte, 0, len(edits))
+	for key, value := range edits {
+		path := Path(key)
+		projection.Insert(path, value)
+		paths = append(paths, path)
+		values = append(values, value)
+	}
+	full, err := RootOfLeaves(paths, values)
+	common.FailIfErr(t, err)
+	if got != full || got != projection.Root() {
+		t.Fatalf("node root %v differs from full root %v or compact root %v", got, full, projection.Root())
+	}
+}
+
+func TestNodeTreeRefusesMissingReferencedNodes(t *testing.T) {
+	nt := newMemNodeTree(t)
+	missing := types.Hash{1}
+	reader := &readCtx{ldb: nt.ldb}
+	var siblings [treeDepth]types.Hash
+	if _, _, err := reader.proveFromRoot(missing, types.Hash{}, &siblings); err != ErrCorrupt {
+		t.Errorf("missing version root: got %v, want %v", err, ErrCorrupt)
+	}
+	node := &diskInternal{leftId: missing}
+	if _, _, err := reader.proveInternal(node, types.Hash{}, &siblings); err != ErrCorrupt {
+		t.Errorf("missing on-path child: got %v, want %v", err, ErrCorrupt)
+	}
+}
+
 // TestNodeTreeProveEmpty verifies that Prove on an empty nodeTree returns a valid absence proof
 // that matches the leaf-set Tree and verifies against VerifyAbsence.
 func TestNodeTreeProveEmpty(t *testing.T) {
