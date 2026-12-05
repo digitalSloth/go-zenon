@@ -686,6 +686,9 @@ func (ctx *commitCtx) applyToInternal(
 			leftHash, rightHash = rightHash, leftHash
 		}
 		if leftID == zeroHash || rightID == zeroHash {
+			// If the compressed subtree and diverging bucket are both empty,
+			// P-EMPTY keeps InternalHash(emptyHash, emptyHash) at emptyHash.
+			// The ID remains zeroHash, with no internal node to store.
 			if id == zeroHash {
 				id = siblingID
 			}
