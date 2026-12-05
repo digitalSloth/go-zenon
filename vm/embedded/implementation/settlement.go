@@ -61,6 +61,9 @@ func (p *SettlementUpdateMethod) ReceiveBlock(context vm_context.AccountVmContex
 	if err != nil {
 		return nil, err
 	}
+	if err := sweepExpiredDeployStarts(context.Storage(), frontier.Height); err != nil {
+		return nil, err
+	}
 	activePillars, err := context.MomentumStore().GetActivePillars()
 	if err != nil {
 		return nil, err
@@ -458,6 +461,9 @@ func (p *SettlementSetAssetConfigMethod) ValidateSendBlock(block *nom.AccountBlo
 	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, param.DomainId, param.AssetId, param.MaxBatchWithdrawal)
 	return err
 }
+
+// ReceiveBlock permits pre-registration of a canonically encoded ZTS.
+// Registering a policy does not issue the token or credit any custody.
 func (p *SettlementSetAssetConfigMethod) ReceiveBlock(context vm_context.AccountVmContext, sendBlock *nom.AccountBlock) ([]*nom.AccountBlock, error) {
 	if err := p.ValidateSendBlock(sendBlock); err != nil {
 		return nil, err
@@ -612,6 +618,9 @@ func (p *SettlementPauseMethod) ValidateSendBlock(block *nom.AccountBlock) error
 	if param.Scope != definition.PauseScopeSubmit && param.Scope != definition.PauseScopeRelay {
 		return constants.ErrForbiddenParam
 	}
+	if param.IsGlobal && param.DomainId != 0 {
+		return constants.ErrForbiddenParam
+	}
 
 	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, param.DomainId, param.IsGlobal, param.Scope, param.Active)
 	return err
@@ -635,6 +644,9 @@ func (p *SettlementPauseMethod) ReceiveBlock(context vm_context.AccountVmContext
 	if param.IsGlobal {
 		state, err = definition.GetGlobalPauseState(context.Storage())
 	} else {
+		if _, err := getRegisteredDomain(context, param.DomainId); err != nil {
+			return nil, err
+		}
 		state, err = definition.GetDomainPauseState(context.Storage(), param.DomainId)
 	}
 	if err != nil {
@@ -694,9 +706,13 @@ func (p *SettlementInitiateEscapeHatchMethod) ReceiveBlock(context vm_context.Ac
 	if err := definition.ABISettlement.UnpackMethod(domainId, p.MethodName, sendBlock.Data); err != nil {
 		return nil, err
 	}
+	if _, err := getRegisteredDomain(context, *domainId); err != nil {
+		return nil, err
+	}
 
 	paramsHash := crypto.Hash(common.Uint32ToBytes(*domainId))
-	timeChallengeInfo, err := TimeChallenge(context, p.MethodName, paramsHash, constants.MinAdministratorDelay)
+	scope := fmt.Sprintf("%s/%d", p.MethodName, *domainId)
+	timeChallengeInfo, err := TimeChallenge(context, scope, paramsHash, constants.MinAdministratorDelay)
 	if err != nil {
 		return nil, err
 	}
@@ -802,11 +818,13 @@ func settleNextFeeEpoch(storage db.DB, height uint64, activePillars []*definitio
 	if height < (head.Epoch+1)*constants.FeeEpochMomentums || height < head.FinalityHeight {
 		return nil, nil
 	}
-	paused, err := definition.IsRelayPausedAnywhere(storage)
+	// Fee epochs pool rewards across domains. A domain pause applies to
+	// that domain's relay and release queue, not to the shared fee pool.
+	pause, err := definition.GetGlobalPauseState(storage)
 	if err != nil {
 		return nil, err
 	}
-	if paused {
+	if pause.RelayPaused {
 		return nil, nil
 	}
 
@@ -940,11 +958,11 @@ func (p *SettlementCollectRewardMethod) ReceiveBlock(context vm_context.AccountV
 		return nil, err
 	}
 
-	paused, err := definition.IsRelayPausedAnywhere(context.Storage())
+	pause, err := definition.GetGlobalPauseState(context.Storage())
 	if err != nil {
 		return nil, err
 	}
-	if paused {
+	if pause.RelayPaused {
 		return nil, constants.ErrSettlementRelayPaused
 	}
 	return collectFeeReward(context.Storage(), sendBlock.Address)
@@ -972,6 +990,9 @@ func (p *SettlementRegisterExecutorMethod) ValidateSendBlock(block *nom.AccountB
 		return constants.ErrUnpackError
 	}
 
+	if len(param.PillarName) == 0 || len(param.PillarName) > constants.PillarNameLengthMax {
+		return constants.ErrInvalidName
+	}
 	if block.Amount.Sign() != 0 {
 		return constants.ErrInvalidTokenOrAmount
 	}
@@ -1769,16 +1790,39 @@ func outboxId(domainId uint32, batchId, inputIndex uint64, outboxIndex uint32) t
 // depositCreditOf returns the summary's deposit credit for assetId, or
 // 0 when the summary has no entry for it.
 func depositCreditOf(summary []byte, assetId types.Hash) (*big.Int, error) {
-	entries, err := decodeAssetFlowSummary(summary)
+	flow, err := batchAssetFlowOf(summary, assetId)
 	if err != nil {
 		return nil, err
 	}
+	return flow.DepositCredit, nil
+}
+
+func batchAssetFlowOf(summary []byte, assetId types.Hash) (assetFlowEntry, error) {
+	entries, err := decodeAssetFlowSummary(summary)
+	if err != nil {
+		return assetFlowEntry{}, err
+	}
 	for _, e := range entries {
 		if e.AssetId == assetId {
-			return e.DepositCredit, nil
+			return e, nil
 		}
 	}
-	return big.NewInt(0), nil
+	return assetFlowEntry{AssetId: assetId, DepositCredit: new(big.Int), WithdrawalDebit: new(big.Int)}, nil
+}
+
+func withdrawalPositionInBatch(batch *definition.BatchEntry, index uint64) bool {
+	return index >= batch.FirstInputSeq && index <= batch.LastInputSeq
+}
+
+func contractWithdrawalLimit(summary []byte, assetId types.Hash, cap *big.Int) (*big.Int, error) {
+	flow, err := batchAssetFlowOf(summary, assetId)
+	if err != nil {
+		return nil, err
+	}
+	if flow.WithdrawalDebit.Cmp(cap) < 0 {
+		return flow.WithdrawalDebit, nil
+	}
+	return cap, nil
 }
 
 // registerWithdrawal registers one outbox withdrawal of a finalized
@@ -1808,6 +1852,9 @@ func registerWithdrawal(storage db.DB, height uint64, domainId uint32, batchId u
 	if !batch.IsFinalized(height) {
 		return constants.ErrForbiddenParam
 	}
+	if !withdrawalPositionInBatch(batch, w.InputIndex) {
+		return constants.ErrSettlementWithdrawalInputRange
+	}
 
 	root, err := outboxProofRoot(message, proof)
 	if err != nil || root != batch.OutboxRoot {
@@ -1828,8 +1875,8 @@ func registerWithdrawal(storage db.DB, height uint64, domainId uint32, batchId u
 		return err
 	}
 	// A refund is runtime-emitted and bounded by the batch's deposit
-	// credit. A contract withdrawal is bounded by the asset's
-	// per-batch withdrawal cap.
+	// credit. A contract withdrawal must fit both the asset's configured
+	// per-batch cap and the withdrawal debit committed by the batch.
 	var running *big.Int
 	var limit *big.Int
 	isRefund := w.SourceContract == types.ZeroHash
@@ -1847,7 +1894,10 @@ func registerWithdrawal(storage db.DB, height uint64, domainId uint32, batchId u
 		} else if err != nil {
 			return err
 		}
-		limit = config.MaxBatchWithdrawal
+		limit, err = contractWithdrawalLimit(batch.AssetFlowSummary, w.AssetId, config.MaxBatchWithdrawal)
+		if err != nil {
+			return err
+		}
 	}
 	running = new(big.Int).Add(running, w.Amount)
 	if running.Cmp(limit) > 0 {
@@ -1976,6 +2026,9 @@ func (p *SettlementRelayMessageMethod) ValidateSendBlock(block *nom.AccountBlock
 	}
 	if _, err := decodeOutboxWithdrawal(param.Message); err != nil {
 		return err
+	}
+	if len(param.InclusionProof) > 4+constants.MaxMerkleProofDepth*33 {
+		return constants.ErrForbiddenParam
 	}
 
 	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, param.DomainId, param.BatchId, param.Message, param.InclusionProof)

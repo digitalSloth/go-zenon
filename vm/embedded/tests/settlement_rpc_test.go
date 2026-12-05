@@ -90,7 +90,7 @@ func TestSettlementRpc_Domains(t *testing.T) {
 	advanceMomentums(t, z, constants.MinSoftDelay)
 	settlementCall(t, z, setApprovedDAModesStep(g.User5.Address, 1, []byte{0}), nil)
 	settlementCall(t, z, pauseStep(g.User5.Address, 1, false, definition.PauseScopeSubmit, true), nil)
-	settlementCall(t, z, pauseStep(g.User5.Address, 7, false, definition.PauseScopeRelay, true), nil)
+	settlementCall(t, z, pauseStep(g.User5.Address, 7, false, definition.PauseScopeRelay, true), constants.ErrForbiddenParam)
 	settlementCall(t, z, initiateEscapeHatchStep(g.User5.Address, 1), nil)
 	advanceMomentums(t, z, constants.MinAdministratorDelay)
 	settlementCall(t, z, initiateEscapeHatchStep(g.User5.Address, 1), nil)
@@ -156,8 +156,7 @@ func TestSettlementRpc_Domains(t *testing.T) {
 	expectRpcJson(t, ps, err, `{
 		"global": {"submitPaused": false, "relayPaused": false},
 		"domains": [
-			{"domainId": 1, "submitPaused": true, "relayPaused": false},
-			{"domainId": 7, "submitPaused": false, "relayPaused": true}
+			{"domainId": 1, "submitPaused": true, "relayPaused": false}
 		]
 	}`)
 }

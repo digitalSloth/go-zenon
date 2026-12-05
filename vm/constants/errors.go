@@ -290,4 +290,5 @@ var (
 	ErrSettlementInputIndexExhausted   = errors.New("settlement input index exhausted")
 	ErrSettlementOutboxProcessed       = errors.New("settlement outbox message already processed")
 	ErrSettlementWithdrawalCapExceeded = errors.New("settlement batch withdrawal cap exceeded")
+	ErrSettlementWithdrawalInputRange  = errors.New("settlement withdrawal input index is outside the batch")
 )
