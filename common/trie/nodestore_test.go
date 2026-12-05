@@ -758,7 +758,10 @@ func TestNodeTreeRefusesMissingReferencedNodes(t *testing.T) {
 }
 
 func TestNodeTreeClusteredEditsMatchRebuild(t *testing.T) {
-	const rounds = 1000
+	rounds := 1000
+	if testing.Short() {
+		rounds = 100
+	}
 	const membersPerCluster = 8
 	rng := rand.New(rand.NewSource(19034))
 	nt := newMemNodeTree(t)
