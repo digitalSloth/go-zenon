@@ -2819,9 +2819,57 @@ func TestSettlementRelayMessageValidateSendBlock(t *testing.T) {
 		return &nom.AccountBlock{Address: relayRecipientA, Amount: big.NewInt(amount), Data: data}
 	}
 	common.FailIfErr(t, method.ValidateSendBlock(block(0, good, nil)))
+	maxProofBytes := 4 + constants.MaxMerkleProofDepth*33
+	common.FailIfErr(t, method.ValidateSendBlock(block(0, good, make([]byte, maxProofBytes))))
+	expectErr(t, "proof length above the bound", method.ValidateSendBlock(block(0, good, make([]byte, maxProofBytes+1))), constants.ErrForbiddenParam)
 	expectErr(t, "attached amount", method.ValidateSendBlock(block(1, good, nil)), constants.ErrInvalidTokenOrAmount)
 	expectErr(t, "malformed message", method.ValidateSendBlock(block(0, good[:132], nil)), constants.ErrForbiddenParam)
 	expectErr(t, "garbage data", method.ValidateSendBlock(&nom.AccountBlock{Amount: big.NewInt(0), Data: []byte{1, 2, 3}}), constants.ErrUnpackError)
+}
+
+func TestSettlementRegisterExecutorValidatePillarNameLength(t *testing.T) {
+	method := &SettlementRegisterExecutorMethod{MethodName: definition.SettlementRegisterExecutorMethodName}
+	for _, tc := range []struct {
+		label string
+		name  string
+		want  error
+	}{
+		{"empty", "", constants.ErrInvalidName},
+		{"at the limit", strings.Repeat("a", constants.PillarNameLengthMax), nil},
+		{"above the limit", strings.Repeat("a", constants.PillarNameLengthMax+1), constants.ErrInvalidName},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			data, err := definition.ABISettlement.PackMethod(method.MethodName, tc.name, types.Address{})
+			common.FailIfErr(t, err)
+			block := &nom.AccountBlock{Amount: big.NewInt(0), Data: data}
+			if err := method.ValidateSendBlock(block); err != tc.want {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSettlementPauseValidateGlobalDomain(t *testing.T) {
+	method := &SettlementPauseMethod{MethodName: definition.SettlementPauseMethodName}
+	for _, tc := range []struct {
+		label    string
+		domainID uint32
+		global   bool
+		want     error
+	}{
+		{"global scope", 0, true, nil},
+		{"domain scope", 1, false, nil},
+		{"global scope with a domain", 1, true, constants.ErrForbiddenParam},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			data, err := definition.ABISettlement.PackMethod(method.MethodName, tc.domainID, tc.global, definition.PauseScopeSubmit, true)
+			common.FailIfErr(t, err)
+			block := &nom.AccountBlock{Amount: big.NewInt(0), Data: data}
+			if err := method.ValidateSendBlock(block); err != tc.want {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
+	}
 }
 
 type leafField struct {
