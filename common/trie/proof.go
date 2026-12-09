@@ -180,6 +180,9 @@ func decodeProof(proof []byte) (*decodedProof, error) {
 			var h types.Hash
 			base := off + sibIdx*types.HashSize
 			copy(h[:], proof[base:base+types.HashSize])
+			if !validStoredSibling(h) {
+				return nil, ErrProofMalformed
+			}
 			d.sibByLvl[depth] = h
 			sibIdx++
 		}
@@ -208,6 +211,10 @@ func decodeProof(proof []byte) (*decodedProof, error) {
 	// sib_count == siblings read). No unused siblings possible.
 	_ = off
 	return d, nil
+}
+
+func validStoredSibling(hash types.Hash) bool {
+	return hash != emptyHash
 }
 
 // reconstructRoot folds `start` (the leaf hash for inclusion, or emptyHash for absence) up

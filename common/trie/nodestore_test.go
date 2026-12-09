@@ -710,6 +710,119 @@ func assertProveIdentical(t *testing.T, nt *NodeTree, lt *Tree, id types.HashHei
 	}
 }
 
+func TestNodeTreeChainUpdatesMatchRebuild(t *testing.T) {
+	nt := newMemNodeTree(t)
+	newContext := func() *commitCtx {
+		return &commitCtx{
+			ldb: nt.ldb, batch: new(leveldb.Batch), pending: make(map[types.Hash][]byte),
+			rc: &refcountAccum{ldb: nt.ldb},
+		}
+	}
+	left, right := types.Hash{0x20}, types.Hash{0x21}
+	initial := newContext()
+	id, _, err := initial.buildSubtree(0, map[types.Hash][]byte{left: {1}, right: {2}})
+	common.FailIfErr(t, err)
+	common.FailIfErr(t, nt.ldb.Write(initial.batch, nil))
+
+	edits := map[types.Hash][]byte{right: {3}, {0x22}: {4}, {0x24}: {5}}
+	_, got, err := newContext().applyChanges(id, 0, edits, map[types.Hash]bool{left: true})
+	common.FailIfErr(t, err)
+	projection := NewCompactTree()
+	paths := make([]Path, 0, len(edits))
+	values := make([][]byte, 0, len(edits))
+	for key, value := range edits {
+		path := Path(key)
+		projection.Insert(path, value)
+		paths = append(paths, path)
+		values = append(values, value)
+	}
+	full, err := RootOfLeaves(paths, values)
+	common.FailIfErr(t, err)
+	if got != full || got != projection.Root() {
+		t.Fatalf("node root %v differs from full root %v or compact root %v", got, full, projection.Root())
+	}
+}
+
+func TestNodeTreeRefusesMissingReferencedNodes(t *testing.T) {
+	nt := newMemNodeTree(t)
+	missing := types.Hash{1}
+	reader := &readCtx{ldb: nt.ldb}
+	var siblings [treeDepth]types.Hash
+	if _, _, err := reader.proveFromRoot(missing, types.Hash{}, &siblings); err != ErrCorrupt {
+		t.Errorf("missing version root: got %v, want %v", err, ErrCorrupt)
+	}
+	node := &diskInternal{leftId: missing}
+	if _, _, err := reader.proveInternal(node, types.Hash{}, &siblings); err != ErrCorrupt {
+		t.Errorf("missing on-path child: got %v, want %v", err, ErrCorrupt)
+	}
+}
+
+func TestNodeTreeClusteredEditsMatchRebuild(t *testing.T) {
+	rounds := 1000
+	if testing.Short() {
+		rounds = 100
+	}
+	const membersPerCluster = 8
+	rng := rand.New(rand.NewSource(19034))
+	nt := newMemNodeTree(t)
+	compact := NewCompactTree()
+	values := make(map[types.Hash][]byte)
+
+	// Draw edits from a bounded key set with shared prefixes. Repeated
+	// inserts and deletes exercise both path splitting and recompression.
+	var paths [5 * membersPerCluster]types.Hash
+	for i := range paths {
+		_, _ = rng.Read(paths[i][:])
+		paths[i][0] = 0x66
+		paths[i][1] = byte(i / membersPerCluster)
+		paths[i][2] = byte(i % membersPerCluster)
+	}
+
+	rootID := zeroHash
+	for round := 1; round <= rounds; round++ {
+		inserts := make(map[types.Hash][]byte)
+		deletes := make(map[types.Hash]bool)
+		for count := rng.Intn(5) + 1; count > 0; count-- {
+			path := paths[rng.Intn(len(paths))]
+			if rng.Intn(3) == 0 {
+				delete(inserts, path)
+				deletes[path] = true
+				delete(values, path)
+				compact.Delete(Path(path))
+				continue
+			}
+			value := []byte{byte(round >> 8), byte(round), byte(count)}
+			inserts[path] = value
+			delete(deletes, path)
+			values[path] = value
+			compact.Insert(Path(path), value)
+		}
+
+		ctx := &commitCtx{
+			ldb: nt.ldb, batch: new(leveldb.Batch), pending: make(map[types.Hash][]byte),
+			rc: &refcountAccum{ldb: nt.ldb},
+		}
+		nextID, actual, err := ctx.applyChanges(rootID, 0, inserts, deletes)
+		if err != nil {
+			t.Fatalf("round %d: apply clustered edits: %v", round, err)
+		}
+		common.FailIfErr(t, nt.ldb.Write(ctx.batch, nil))
+		rootID = nextID
+
+		rebuildPaths := make([]Path, 0, len(values))
+		rebuildValues := make([][]byte, 0, len(values))
+		for path, value := range values {
+			rebuildPaths = append(rebuildPaths, Path(path))
+			rebuildValues = append(rebuildValues, value)
+		}
+		rebuilt, err := RootOfLeaves(rebuildPaths, rebuildValues)
+		common.FailIfErr(t, err)
+		if compactRoot := compact.Root(); actual != rebuilt || actual != compactRoot {
+			t.Fatalf("round %d: node root %v, rebuilt root %v, compact root %v", round, actual, rebuilt, compactRoot)
+		}
+	}
+}
+
 // TestNodeTreeProveEmpty verifies that Prove on an empty nodeTree returns a valid absence proof
 // that matches the leaf-set Tree and verifies against VerifyAbsence.
 func TestNodeTreeProveEmpty(t *testing.T) {
