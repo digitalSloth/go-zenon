@@ -70,6 +70,8 @@ func (ctx *testFinalTallyContext) IsBridgeAndLiquiditySporkEnforced() bool { ret
 func (ctx *testFinalTallyContext) IsDynamicPlasmaSporkEnforced() bool      { return ctx.dynPlasmaEnforced }
 func (ctx *testFinalTallyContext) IsPtlcSporkEnforced() bool               { return false }
 func (ctx *testFinalTallyContext) IsOffchainExecutionSporkEnforced() bool  { return false }
+func (ctx *testFinalTallyContext) IsStateRootSporkEnforced() bool          { return false }
+func (ctx *testFinalTallyContext) IsEmbeddedRefundSporkEnforced() bool     { return false }
 
 func (ctx *testFinalTallyContext) GetPillarWeights() (map[string]*big.Int, error) {
 	return nil, nil

@@ -79,6 +79,8 @@ func (ctx *testEpochBoundContext) IsBridgeAndLiquiditySporkEnforced() bool { ret
 func (ctx *testEpochBoundContext) IsDynamicPlasmaSporkEnforced() bool      { return ctx.dynPlasmaEnforced }
 func (ctx *testEpochBoundContext) IsPtlcSporkEnforced() bool               { return false }
 func (ctx *testEpochBoundContext) IsOffchainExecutionSporkEnforced() bool  { return false }
+func (ctx *testEpochBoundContext) IsStateRootSporkEnforced() bool          { return false }
+func (ctx *testEpochBoundContext) IsEmbeddedRefundSporkEnforced() bool     { return false }
 
 func (ctx *testEpochBoundContext) GetPillarWeights() (map[string]*big.Int, error) {
 	return nil, nil

@@ -12,27 +12,30 @@ import (
 func chainFixture() []*InputRecord {
 	return []*InputRecord{
 		{
-			InputEncoding:  append([]byte{1}, bytes.Repeat([]byte{0x41}, 32)...),
+			InputEncoding:    append([]byte{1}, bytes.Repeat([]byte{0x41}, 32)...),
+			GlobalInputIndex: 0, MomentumInputOrdinal: 0,
 			MomentumHeight: 100, MomentumTime: 1700000000, MomentumHash: hashFromByte(0x31),
-			L1Sender: repeatedAddress(0x32), UsedPlasma: 21000,
+			L1Sender: repeatedAddress(0x32), UsedPlasma: 21000, RuntimeConfigHash: hashFromByte(0x37),
 		},
 		{
-			InputEncoding:  append(append([]byte{8}, bytes.Repeat([]byte{0x24}, 32)...), bytes.Repeat([]byte{0x25}, 32)...),
+			InputEncoding:    append(append([]byte{8}, bytes.Repeat([]byte{0x24}, 32)...), bytes.Repeat([]byte{0x25}, 32)...),
+			GlobalInputIndex: 2, MomentumInputOrdinal: 0,
 			MomentumHeight: 101, MomentumTime: 1700000010, MomentumHash: hashFromByte(0x33),
-			L1Sender: repeatedAddress(0x34), UsedPlasma: 5, Fee: big.NewInt(300),
+			L1Sender: repeatedAddress(0x34), UsedPlasma: 5, Fee: big.NewInt(300), RuntimeConfigHash: hashFromByte(0x37),
 		},
 		{
-			MomentumHeight: 102, MomentumTime: 1700000020, MomentumHash: hashFromByte(0x35),
-			L1Sender: repeatedAddress(0x36),
+			GlobalInputIndex: 3, MomentumInputOrdinal: 1,
+			MomentumHeight: 101, MomentumTime: 1700000020, MomentumHash: hashFromByte(0x35),
+			L1Sender: repeatedAddress(0x36), RuntimeConfigHash: hashFromByte(0x38),
 		},
 	}
 }
 
 func TestInputChain_FixtureYieldsPinnedValues(t *testing.T) {
 	want := []string{
-		"0cb68b891624e43b6e862d0a15e17d5a68072b1a5dada19ca11a90547a18f3b5",
-		"f663cdbdaf965ec8f30d717247ee0b05985e581dd1bdfd60e46635042f5ebcad",
-		"5079598b8531ef8e686c4fc6eb8b7322ed58bef100dad432a6c7288b546adec0",
+		"c73a6051eb85150f680d10a9fd36cfb3deaf0dc6681801cd085ef30b68d1bf9d",
+		"93c04463059ff4345ab9c0b535d7bb3c4aac7c0ac727a1e8b28421109fc4bc57",
+		"6ccc43d9dbe413a8f864416a2cd014b299f397da225cd2569412446d06536125",
 	}
 	value := types.ZeroHash
 	for i, record := range chainFixture() {
@@ -65,15 +68,15 @@ func TestInputRecord_LengthPrefixIsU32BigEndian(t *testing.T) {
 		if !bytes.Equal(got[4:4+size], record.InputEncoding) {
 			t.Fatalf("size %d: encoding is not copied after the prefix", size)
 		}
-		if want := 4 + size + 8 + 8 + 32 + 20 + 8 + 32; len(got) != want {
+		if want := 4 + size + 8 + 4 + 8 + 8 + 32 + 20 + 8 + 32 + 32; len(got) != want {
 			t.Fatalf("size %d: length %d want %d", size, len(got), want)
 		}
 	}
 }
 
-func TestInputRecord_BoundaryBetweenEncodingAndMomentumIsUnambiguous(t *testing.T) {
-	a := &InputRecord{InputEncoding: []byte{0x01, 0x00}, MomentumHeight: 1}
-	b := &InputRecord{InputEncoding: []byte{0x01}, MomentumHeight: 0x0100000000000000 | 1}
+func TestInputRecord_BoundaryAfterEncodingIsUnambiguous(t *testing.T) {
+	a := &InputRecord{InputEncoding: []byte{0x01, 0x00}, GlobalInputIndex: 1}
+	b := &InputRecord{InputEncoding: []byte{0x01}, GlobalInputIndex: 0x0100000000000000 | 1}
 	if bytes.Equal(a.Encode(), b.Encode()) {
 		t.Fatal("records with different encodings share an encoding")
 	}
@@ -94,11 +97,11 @@ func TestInputRecord_FeeIsFixedWidthU256(t *testing.T) {
 	max := new(big.Int).Sub(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(1))
 	for _, fee := range []*big.Int{big.NewInt(1), max} {
 		got := (&InputRecord{Fee: fee}).Encode()
-		if want := 4 + 8 + 8 + 32 + 20 + 8 + 32; len(got) != want {
+		if want := 4 + 8 + 4 + 8 + 8 + 32 + 20 + 8 + 32 + 32; len(got) != want {
 			t.Fatalf("fee %v: length %d want %d", fee, len(got), want)
 		}
-		if new(big.Int).SetBytes(got[len(got)-32:]).Cmp(fee) != 0 {
-			t.Fatalf("fee %v: trailing word %x", fee, got[len(got)-32:])
+		if new(big.Int).SetBytes(got[len(got)-64:len(got)-32]).Cmp(fee) != 0 {
+			t.Fatalf("fee %v: trailing word %x", fee, got[len(got)-64:len(got)-32])
 		}
 	}
 }
@@ -114,6 +117,9 @@ func TestInputRecord_EachFieldChangesChainValue(t *testing.T) {
 		"sender":   func(r *InputRecord) { r.L1Sender = repeatedAddress(0x99) },
 		"plasma":   func(r *InputRecord) { r.UsedPlasma++ },
 		"fee":      func(r *InputRecord) { r.Fee = big.NewInt(301) },
+		"index":    func(r *InputRecord) { r.GlobalInputIndex++ },
+		"ordinal":  func(r *InputRecord) { r.MomentumInputOrdinal++ },
+		"config":   func(r *InputRecord) { r.RuntimeConfigHash = hashFromByte(0x99) },
 	} {
 		copied := *base
 		mutate(&copied)

@@ -299,6 +299,8 @@ var (
 	ErrSettlementConservationViolated  = errors.New("settlement conservation invariant violated")
 	ErrSettlementInvalidAssetFlow      = errors.New("settlement asset flow summary invalid")
 	ErrSettlementInputIndexExhausted   = errors.New("settlement input index exhausted")
+	ErrSettlementInputMomentumOrder    = errors.New("settlement input momentum below the domain's last input")
 	ErrSettlementOutboxProcessed       = errors.New("settlement outbox message already processed")
 	ErrSettlementWithdrawalCapExceeded = errors.New("settlement batch withdrawal cap exceeded")
+	ErrSettlementValueOutOfRange       = errors.New("settlement value outside the uint256 range")
 )

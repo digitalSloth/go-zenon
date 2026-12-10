@@ -548,6 +548,14 @@ func (ctx *testPtlcContext) IsOffchainExecutionSporkEnforced() bool {
 	return false
 }
 
+func (ctx *testPtlcContext) IsStateRootSporkEnforced() bool {
+	return false
+}
+
+func (ctx *testPtlcContext) IsEmbeddedRefundSporkEnforced() bool {
+	return false
+}
+
 func (ctx *testPtlcContext) GetPillarWeights() (map[string]*big.Int, error) {
 	return nil, nil
 }

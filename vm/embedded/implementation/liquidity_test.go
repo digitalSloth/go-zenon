@@ -59,6 +59,8 @@ func (ctx *testLiquidityContext) IsBridgeAndLiquiditySporkEnforced() bool { retu
 func (ctx *testLiquidityContext) IsDynamicPlasmaSporkEnforced() bool      { return true }
 func (ctx *testLiquidityContext) IsPtlcSporkEnforced() bool               { return false }
 func (ctx *testLiquidityContext) IsOffchainExecutionSporkEnforced() bool  { return false }
+func (ctx *testLiquidityContext) IsStateRootSporkEnforced() bool          { return false }
+func (ctx *testLiquidityContext) IsEmbeddedRefundSporkEnforced() bool     { return false }
 
 func (ctx *testLiquidityContext) GetPillarWeights() (map[string]*big.Int, error) {
 	return nil, nil

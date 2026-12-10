@@ -19,6 +19,9 @@ on:
       - testnet
       - master
       - "release/**"
+      # The settlement feature branch holds the consensus and proof code
+      # that ships, so every push to it is tested.
+      - feature/settlement
 
 permissions:
   contents: read
@@ -60,6 +63,32 @@ jobs:
       - name: Run tests
         run: |
           go test -failfast -p 1 ./...
+  race:
+    name: Race
+    needs: harden_security
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build
+        run: go build -race ./...
+      # -p 1 runs one test binary at a time, as the test job does.
+      # -timeout 60m is for vm/embedded/tests, the slowest package
+      # under -race. Two of its tests depend on timing or random data
+      # and run unchanged: TestSimple_MomentumInsertionBenchmark
+      # enforces its time budget only without -race, and
+      # TestPack_SimpleTest compares big.Int values by value, so a
+      # random zero passes.
+      - name: Run tests with the race detector
+        run: |
+          go test -race -failfast -p 1 -timeout 60m ./...
   version_script_test:
     name: Verify release version calculation
     needs: harden_security

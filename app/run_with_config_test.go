@@ -227,12 +227,12 @@ func TestRunWithConfig_StartDoesNotBlock(t *testing.T) {
 	timedOut := false
 	select {
 	case err = <-done:
-	case <-time.After(30 * time.Second):
+	case <-time.After(startDoesNotBlockBound):
 		timedOut = true
 	}
 
 	if timedOut {
-		t.Fatal("RunWithConfig blocked for 30 seconds; it likely called the blocking Start instead of startNode")
+		t.Fatalf("RunWithConfig blocked for %v; it likely called the blocking Start instead of startNode", startDoesNotBlockBound)
 	}
 	// Always clean up: either Stop the started node, or ensure the
 	// goroutine has finished before the next test runs.

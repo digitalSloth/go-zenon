@@ -1,6 +1,7 @@
 package embedded
 
 import (
+	"math"
 	"math/big"
 	"testing"
 
@@ -149,6 +150,23 @@ func TestHistoryPages_CompleteSequenceAndCount(t *testing.T) {
 	for i, e := range pillarEpochs {
 		if e != uint64(9-i) {
 			t.Fatalf("pillar pages yielded epochs %v, want 9..0", pillarEpochs)
+		}
+	}
+}
+
+func TestPageCount_ClampsToTheListLengthType(t *testing.T) {
+	for _, tc := range []struct {
+		count uint64
+		want  uint32
+	}{
+		{0, 0},
+		{7, 7},
+		{math.MaxUint32, math.MaxUint32},
+		{1<<32 + 5, math.MaxUint32},
+		{math.MaxUint64, math.MaxUint32},
+	} {
+		if got := pageCount(tc.count); got != tc.want {
+			t.Errorf("pageCount(%d) = %d, want %d", tc.count, got, tc.want)
 		}
 	}
 }

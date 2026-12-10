@@ -1,10 +1,7 @@
 package embedded
 
 import (
-	"strconv"
-	"strings"
-
-	"github.com/pkg/errors"
+	"math"
 
 	"github.com/zenon-network/go-zenon/chain"
 	"github.com/zenon-network/go-zenon/common/db"
@@ -25,24 +22,27 @@ func NewSettlementApi(z zenon.Zenon) *SettlementApi {
 	}
 }
 
+// SettlementPauseState reports each scope as in force at the frontier,
+// with the height its last pause ended or ends.
 type SettlementPauseState struct {
-	SubmitPaused bool `json:"submitPaused"`
-	RelayPaused  bool `json:"relayPaused"`
+	SubmitPaused    bool   `json:"submitPaused"`
+	RelayPaused     bool   `json:"relayPaused"`
+	SubmitEndHeight uint64 `json:"submitEndHeight"`
+	RelayEndHeight  uint64 `json:"relayEndHeight"`
 }
 
 type SettlementDomainPauseState struct {
-	DomainId     uint32 `json:"domainId"`
-	SubmitPaused bool   `json:"submitPaused"`
-	RelayPaused  bool   `json:"relayPaused"`
+	DomainId        uint32 `json:"domainId"`
+	Status          uint8  `json:"status"`
+	SubmitPaused    bool   `json:"submitPaused"`
+	RelayPaused     bool   `json:"relayPaused"`
+	SubmitEndHeight uint64 `json:"submitEndHeight"`
+	RelayEndHeight  uint64 `json:"relayEndHeight"`
 }
 
 type SettlementInputCursor struct {
 	ConsumedInputCount uint64 `json:"consumedInputCount"`
 	NextBatchId        uint64 `json:"nextBatchId"`
-}
-
-type SettlementEscapeHatch struct {
-	TriggeredAtHeight uint64 `json:"triggeredAtHeight"`
 }
 
 type SettlementDomainInfo struct {
@@ -57,7 +57,6 @@ type SettlementDomainInfo struct {
 	ForeignProfile      uint8                  `json:"foreignProfile"`
 	ProfileConfig       []byte                 `json:"profileConfig"`
 	ChainBinding        []byte                 `json:"chainBinding"`
-	MinExecutors        uint8                  `json:"minExecutors"`
 	ProposerPolicy      uint8                  `json:"proposerPolicy"`
 	FinalityModel       uint8                  `json:"finalityModel"`
 	Status              uint8                  `json:"status"`
@@ -70,7 +69,6 @@ type SettlementDomainInfo struct {
 	InputCursor         *SettlementInputCursor `json:"inputCursor"`
 	ReceivedInputCount  uint64                 `json:"receivedInputCount"`
 	InputChainHead      types.Hash             `json:"inputChainHead"`
-	EscapeHatch         *SettlementEscapeHatch `json:"escapeHatch"`
 }
 
 type SettlementBatch struct {
@@ -147,6 +145,7 @@ type SettlementAssetInfo struct {
 	AssetId                  types.Hash `json:"assetId"`
 	MaxBatchWithdrawal       string     `json:"maxBatchWithdrawal"`
 	CumulativeDeposited      string     `json:"cumulativeDeposited"`
+	CumulativeCredited       string     `json:"cumulativeCredited"`
 	TotalDeposited           string     `json:"totalDeposited"`
 	PendingWithdrawalReserve string     `json:"pendingWithdrawalReserve"`
 	TotalReleased            string     `json:"totalReleased"`
@@ -172,11 +171,13 @@ type SettlementTimeChallenge struct {
 	ParamsHash           types.Hash `json:"paramsHash"`
 	ChallengeStartHeight uint64     `json:"challengeStartHeight"`
 	// DueHeight is the first frontier height at which the apply passes.
-	// For RegisterDomain/<domainId> it is an upper bound computed from the
-	// DomainConfig in force at read time; a later SetDomainConfig that
-	// changes WithdrawalDelay or RuntimeUpgradeDelay leaves this challenge
-	// unappliable until a resend restarts it.
 	DueHeight uint64 `json:"dueHeight"`
+	// ExpiresAtHeight is the first frontier height at which the apply
+	// no longer passes; a call on the scope then starts a new
+	// challenge. The record stays listed, with IsExpired true, until a
+	// call on the scope or a covering pause set replaces it.
+	ExpiresAtHeight uint64 `json:"expiresAtHeight"`
+	IsExpired       bool   `json:"isExpired"`
 }
 
 type SettlementDomainInfoList struct {
@@ -205,7 +206,7 @@ type SettlementTimeChallengeList struct {
 }
 
 func (a *SettlementApi) GetDomainInfo(domainId uint32) (*SettlementDomainInfo, error) {
-	_, context, err := api.GetFrontierContext(a.chain, types.SettlementContract)
+	frontier, context, err := api.GetFrontierContext(a.chain, types.SettlementContract)
 	if err != nil {
 		return nil, err
 	}
@@ -216,14 +217,14 @@ func (a *SettlementApi) GetDomainInfo(domainId uint32) (*SettlementDomainInfo, e
 	} else if err != nil {
 		return nil, err
 	}
-	return toSettlementDomainInfo(storage, record)
+	return toSettlementDomainInfo(storage, record, frontier.Height)
 }
 
 func (a *SettlementApi) GetAllDomains(pageIndex, pageSize uint32) (*SettlementDomainInfoList, error) {
 	if pageSize > api.RpcMaxPageSize {
 		return nil, api.ErrPageSizeParamTooBig
 	}
-	_, context, err := api.GetFrontierContext(a.chain, types.SettlementContract)
+	frontier, context, err := api.GetFrontierContext(a.chain, types.SettlementContract)
 	if err != nil {
 		return nil, err
 	}
@@ -239,7 +240,7 @@ func (a *SettlementApi) GetAllDomains(pageIndex, pageSize uint32) (*SettlementDo
 		if err != nil {
 			return nil, err
 		}
-		info, err := toSettlementDomainInfo(storage, record)
+		info, err := toSettlementDomainInfo(storage, record, frontier.Height)
 		if err != nil {
 			return nil, err
 		}
@@ -276,7 +277,7 @@ func (a *SettlementApi) GetBatches(domainId, pageIndex, pageSize uint32) (*Settl
 		return nil, err
 	}
 	count := cursor.NextBatchId
-	start, end := api.GetRange(pageIndex, pageSize, uint32(count))
+	start, end := api.GetRange(pageIndex, pageSize, pageCount(count))
 	list := make([]*SettlementBatch, 0)
 	for i := start; i < end; i++ {
 		entry, err := definition.GetBatchEntry(storage, domainId, count-1-uint64(i))
@@ -310,20 +311,37 @@ func (a *SettlementApi) GetChunkedInputRecordsByCaller(domainId uint32, caller t
 	if err != nil {
 		return nil, err
 	}
-	records, err := definition.GetChunkedInputRecordsByCaller(context.Storage(), domainId, caller)
+	records, count, err := definition.GetChunkedInputRecordsByCallerPage(context.Storage(), domainId, caller, uint64(pageIndex)*uint64(pageSize), uint64(pageSize))
 	if err != nil {
 		return nil, err
 	}
-	start, end := api.GetRange(pageIndex, pageSize, uint32(len(records)))
 	list := make([]*SettlementChunkedInputRecord, 0)
-	for _, record := range records[start:end] {
+	for _, record := range records {
 		list = append(list, toSettlementChunkedInputRecord(record, frontier.Height))
 	}
-	return &SettlementChunkedInputRecordList{Count: len(records), List: list}, nil
+	return &SettlementChunkedInputRecordList{Count: int(count), List: list}, nil
+}
+
+// pageCount returns count, or math.MaxUint32 when count does not fit
+// in 32 bits, as the list length api.GetRange pages over.
+func pageCount(count uint64) uint32 {
+	if count > math.MaxUint32 {
+		return math.MaxUint32
+	}
+	return uint32(count)
+}
+
+func toSettlementPauseState(state *definition.PauseState, height uint64) *SettlementPauseState {
+	return &SettlementPauseState{
+		SubmitPaused:    state.InForce(definition.PauseScopeSubmit, height),
+		RelayPaused:     state.InForce(definition.PauseScopeRelay, height),
+		SubmitEndHeight: state.EndHeight(definition.PauseScopeSubmit),
+		RelayEndHeight:  state.EndHeight(definition.PauseScopeRelay),
+	}
 }
 
 func (a *SettlementApi) GetPauseState() (*SettlementPauseInfo, error) {
-	_, context, err := api.GetFrontierContext(a.chain, types.SettlementContract)
+	frontier, context, err := api.GetFrontierContext(a.chain, types.SettlementContract)
 	if err != nil {
 		return nil, err
 	}
@@ -332,20 +350,32 @@ func (a *SettlementApi) GetPauseState() (*SettlementPauseInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	states, err := definition.GetDomainPauseStates(storage)
+	last, err := definition.GetLastDomainId(storage)
 	if err != nil {
 		return nil, err
 	}
 	domains := make([]*SettlementDomainPauseState, 0)
-	for _, state := range states {
+	for id := uint32(1); id <= last; id++ {
+		record, err := definition.GetDomainRecord(storage, id)
+		if err != nil {
+			return nil, err
+		}
+		state, err := definition.GetDomainPauseState(storage, id)
+		if err != nil {
+			return nil, err
+		}
+		view := toSettlementPauseState(state, frontier.Height)
 		domains = append(domains, &SettlementDomainPauseState{
-			DomainId:     state.DomainId,
-			SubmitPaused: state.SubmitPaused,
-			RelayPaused:  state.RelayPaused,
+			DomainId:        id,
+			Status:          record.Status,
+			SubmitPaused:    view.SubmitPaused,
+			RelayPaused:     view.RelayPaused,
+			SubmitEndHeight: view.SubmitEndHeight,
+			RelayEndHeight:  view.RelayEndHeight,
 		})
 	}
 	return &SettlementPauseInfo{
-		Global:  &SettlementPauseState{SubmitPaused: global.SubmitPaused, RelayPaused: global.RelayPaused},
+		Global:  toSettlementPauseState(global, frontier.Height),
 		Domains: domains,
 	}, nil
 }
@@ -441,6 +471,7 @@ func (a *SettlementApi) GetAssetInfo(domainId uint32, assetId types.Hash) (*Sett
 		AssetId:                  assetId,
 		MaxBatchWithdrawal:       config.MaxBatchWithdrawal.String(),
 		CumulativeDeposited:      cumulative.CumulativeDeposited.String(),
+		CumulativeCredited:       cumulative.CumulativeCredited.String(),
 		TotalDeposited:           counters.TotalDeposited.String(),
 		PendingWithdrawalReserve: counters.PendingWithdrawalReserve.String(),
 		TotalReleased:            counters.TotalReleased.String(),
@@ -461,7 +492,7 @@ func (a *SettlementApi) GetReleaseQueue(domainId, pageIndex, pageSize uint32) (*
 		return nil, err
 	}
 	count := meta.Tail - meta.Head
-	start, end := api.GetRange(pageIndex, pageSize, uint32(count))
+	start, end := api.GetRange(pageIndex, pageSize, pageCount(count))
 	list := make([]*SettlementReleaseQueueEntry, 0)
 	for i := start; i < end; i++ {
 		entry, err := definition.GetReleaseQueueEntry(storage, domainId, meta.Head+uint64(i))
@@ -488,35 +519,33 @@ func (a *SettlementApi) IsOutboxProcessed(outboxId types.Hash) (bool, error) {
 }
 
 func (a *SettlementApi) GetTimeChallengesInfo() (*SettlementTimeChallengeList, error) {
-	_, context, err := api.GetFrontierContext(a.chain, types.SettlementContract)
+	frontier, context, err := api.GetFrontierContext(a.chain, types.SettlementContract)
 	if err != nil {
 		return nil, err
 	}
-	storage := context.Storage()
-	infos, err := definition.GetAllTimeChallengeInfos(storage)
+	challenges, err := definition.GetSettlementChallenges(context.Storage())
 	if err != nil {
 		return nil, err
 	}
 	list := make([]*SettlementTimeChallenge, 0)
-	for _, info := range infos {
-		if info.ParamsHash.IsZero() {
-			continue
-		}
-		delay, err := settlementChallengeDelay(storage, info.MethodName)
+	for _, challenge := range challenges {
+		timing, err := definition.GetChallengeTiming(context.Storage(), challenge, frontier.Height)
 		if err != nil {
 			return nil, err
 		}
 		list = append(list, &SettlementTimeChallenge{
-			MethodName:           info.MethodName,
-			ParamsHash:           info.ParamsHash,
-			ChallengeStartHeight: info.ChallengeStartHeight,
-			DueHeight:            info.ChallengeStartHeight + delay + 1,
+			MethodName:           challenge.Scope,
+			ParamsHash:           challenge.ParamsHash,
+			ChallengeStartHeight: challenge.StartHeight,
+			DueHeight:            timing.DueHeight,
+			ExpiresAtHeight:      timing.ExpiresAtHeight,
+			IsExpired:            !timing.IsPending(frontier.Height),
 		})
 	}
 	return &SettlementTimeChallengeList{Count: len(list), List: list}, nil
 }
 
-func toSettlementDomainInfo(storage db.DB, record *definition.DomainRecord) (*SettlementDomainInfo, error) {
+func toSettlementDomainInfo(storage db.DB, record *definition.DomainRecord, height uint64) (*SettlementDomainInfo, error) {
 	config, err := definition.GetDomainConfig(storage, record.DomainId)
 	if err != nil {
 		return nil, err
@@ -526,6 +555,10 @@ func toSettlementDomainInfo(storage db.DB, record *definition.DomainRecord) (*Se
 		return nil, err
 	}
 	pause, err := definition.GetDomainPauseState(storage, record.DomainId)
+	if err != nil {
+		return nil, err
+	}
+	global, err := definition.GetGlobalPauseState(storage)
 	if err != nil {
 		return nil, err
 	}
@@ -553,16 +586,15 @@ func toSettlementDomainInfo(storage db.DB, record *definition.DomainRecord) (*Se
 		ForeignProfile:      record.ForeignProfile,
 		ProfileConfig:       record.ProfileConfig,
 		ChainBinding:        record.ChainBinding,
-		MinExecutors:        record.MinExecutors,
 		ProposerPolicy:      record.ProposerPolicy,
 		FinalityModel:       record.FinalityModel,
 		Status:              record.Status,
-		BacklogSinceHeight:  record.BacklogSinceHeight,
+		BacklogSinceHeight:  definition.BacklogSince(record, global, pause, height),
 		ActivationHeight:    record.ActivationHeight,
 		WithdrawalDelay:     config.WithdrawalDelay,
 		RuntimeUpgradeDelay: config.RuntimeUpgradeDelay,
 		ApprovedDAModes:     make([]int, 0),
-		PauseState:          &SettlementPauseState{SubmitPaused: pause.SubmitPaused, RelayPaused: pause.RelayPaused},
+		PauseState:          toSettlementPauseState(pause, height),
 		InputCursor: &SettlementInputCursor{
 			ConsumedInputCount: cursor.ConsumedInputCount,
 			NextBatchId:        cursor.NextBatchId,
@@ -572,12 +604,6 @@ func toSettlementDomainInfo(storage db.DB, record *definition.DomainRecord) (*Se
 	}
 	for _, mode := range modes.Modes {
 		info.ApprovedDAModes = append(info.ApprovedDAModes, int(mode))
-	}
-	escapeHatch, err := definition.GetEscapeHatchRecord(storage, record.DomainId)
-	if err == nil {
-		info.EscapeHatch = &SettlementEscapeHatch{TriggeredAtHeight: escapeHatch.TriggeredAtHeight}
-	} else if err != constants.ErrDataNonExistent {
-		return nil, err
 	}
 	return info, nil
 }
@@ -623,36 +649,5 @@ func toSettlementChunkedInputRecord(record *definition.ChunkedInputRecord, heigh
 		ReceivedCount:   record.ReceivedCount,
 		ExpiresAtHeight: expiresAt,
 		IsExpired:       height >= expiresAt,
-	}
-}
-
-// settlementChallengeDelay returns the delay the apply path passes to
-// TimeChallenge for methodName. The apply is refused while
-// challengeStartHeight + delay >= frontier height.
-func settlementChallengeDelay(storage db.DB, methodName string) (uint64, error) {
-	prefix, scope, _ := strings.Cut(methodName, "/")
-	switch prefix {
-	case definition.SettlementSetPeripheryConfigMethodName,
-		definition.SettlementSetDomainConfigMethodName,
-		definition.SettlementSetAssetConfigMethodName,
-		definition.SettlementSetApprovedDAModesMethodName:
-		return constants.MinSoftDelay, nil
-	case definition.SettlementInitiateEscapeHatchMethodName:
-		return constants.MinAdministratorDelay, nil
-	case definition.SettlementRegisterDomainMethodName:
-		domainId, err := strconv.ParseUint(scope, 10, 32)
-		if err != nil {
-			return 0, errors.Wrapf(err, "invalid settlement time challenge %q", methodName)
-		}
-		config, err := definition.GetDomainConfig(storage, uint32(domainId))
-		if err != nil {
-			return 0, err
-		}
-		// The apply picks MinAdministratorDelay, RuntimeUpgradeDelay or
-		// their maximum depending on which fields changed, so the maximum
-		// is an upper bound.
-		return max(constants.MinAdministratorDelay, config.RuntimeUpgradeDelay), nil
-	default:
-		return 0, errors.Errorf("unknown settlement time challenge %q", methodName)
 	}
 }

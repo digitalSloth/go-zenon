@@ -39,14 +39,21 @@ func TestIsMaxBatchWithdrawalInBounds(t *testing.T) {
 }
 
 func TestIsRuntimeUpgradeDelayValid(t *testing.T) {
-	if !IsRuntimeUpgradeDelayValid(100, 100) {
+	d := MinRuntimeUpgradeDelay + 100
+	if !IsRuntimeUpgradeDelayValid(d, d) {
 		t.Fatal("expected equal delay to be valid")
 	}
-	if !IsRuntimeUpgradeDelayValid(101, 100) {
+	if !IsRuntimeUpgradeDelayValid(d+1, d) {
 		t.Fatal("expected greater delay to be valid")
 	}
-	if IsRuntimeUpgradeDelayValid(99, 100) {
-		t.Fatal("expected upgradeDelay < activeWithdrawalDelay to be rejected")
+	if IsRuntimeUpgradeDelayValid(d-1, d) {
+		t.Fatal("expected upgradeDelay < withdrawalDelay to be rejected")
+	}
+	if !IsRuntimeUpgradeDelayValid(MinRuntimeUpgradeDelay, WithdrawalDelayMin) {
+		t.Fatal("expected the floor to be valid")
+	}
+	if IsRuntimeUpgradeDelayValid(MinRuntimeUpgradeDelay-1, WithdrawalDelayMin) {
+		t.Fatal("expected a delay below MinRuntimeUpgradeDelay to be rejected")
 	}
 	if !IsRuntimeUpgradeDelayValid(WithdrawalDelayMax, 100) {
 		t.Fatal("expected WithdrawalDelayMax to be valid")
@@ -95,6 +102,21 @@ func TestIsRuntimeValueInBounds(t *testing.T) {
 		t.Fatal("expected the ceiling to be in bounds")
 	}
 	if IsRuntimeValueInBounds(MaxRuntimeValueCeiling + 1) {
+		t.Fatal("expected a value above the ceiling to be rejected")
+	}
+}
+
+func TestIsFallbackDelayInBounds(t *testing.T) {
+	if !IsFallbackDelayInBounds(FallbackDelayMin) {
+		t.Fatal("expected the floor to be in bounds")
+	}
+	if !IsFallbackDelayInBounds(FallbackDelayMax) {
+		t.Fatal("expected the ceiling to be in bounds")
+	}
+	if IsFallbackDelayInBounds(FallbackDelayMin - 1) {
+		t.Fatal("expected a value below the floor to be rejected")
+	}
+	if IsFallbackDelayInBounds(FallbackDelayMax + 1) {
 		t.Fatal("expected a value above the ceiling to be rejected")
 	}
 }

@@ -97,9 +97,11 @@ var (
 	// OffchainExecutionSpork gates the activation of the Settlement embedded
 	// contract (off-chain execution / L2 settlement). It is a contract-activation
 	// spork: before its EnforcementHeight the Settlement address resolves to no
-	// contract and every Settlement method rejects; at activation the contract
-	// becomes live. It adds no momentum-version bump — commitments anchor through
-	// the existing ChangesHash path.
+	// contract and every Settlement method rejects; the contract becomes live
+	// once this spork, StateRootSpork and EmbeddedRefundSpork are all
+	// enforced, because Settlement sends to embedded contracts that
+	// must refund a failed send. It adds no momentum-version bump —
+	// commitments anchor through the existing ChangesHash path.
 	//
 	// PLACEHOLDER HASH. Sporks are identified by the hash of their CreateSpork
 	// transaction, which is deterministic from the tx contents and therefore not

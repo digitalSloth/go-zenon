@@ -31,7 +31,7 @@ func TestSettlement_ChunkedInput_StartAndChunkWriteNoInputState(t *testing.T) {
 	expectFeesCollected(t, z, 0)
 
 	settlementCall(t, z, chunkedFinalizeStep(user, chunkedDomain, chunkedPayloadHash, types.ZnnTokenStandard, int64(total)*3), nil)
-	expectInputRecord(t, z, chunkedDomain, 0, types.ZeroHash, definition.InputKindChunkedInputFinalize, chunkedFinalizeTail(types.Hash{0x07}, 5000, chunkedPayloadHash, total), int64(total)*3)
+	expectInputRecord(t, z, chunkedDomain, 0, types.ZeroHash, definition.InputKindChunkedInputFinalize, chunkedFinalizeTail(types.Hash{0x07}, 5000, chunkedPayloadHash, total, chunksHashOf(chunkData(payload, 0), chunkData(payload, 1))), int64(total)*3)
 	expectNoInputState(t, z, 1)
 }
 

@@ -64,6 +64,8 @@ func (ctx *testContractContext) IsBridgeAndLiquiditySporkEnforced() bool { retur
 func (ctx *testContractContext) IsDynamicPlasmaSporkEnforced() bool      { return ctx.dpSporkEnforced }
 func (ctx *testContractContext) IsPtlcSporkEnforced() bool               { return false }
 func (ctx *testContractContext) IsOffchainExecutionSporkEnforced() bool  { return false }
+func (ctx *testContractContext) IsStateRootSporkEnforced() bool          { return false }
+func (ctx *testContractContext) IsEmbeddedRefundSporkEnforced() bool     { return false }
 func (ctx *testContractContext) GetPillarWeights() (map[string]*big.Int, error) {
 	return nil, nil
 }

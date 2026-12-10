@@ -39,3 +39,15 @@ func (ctx *accountVmContext) IsOffchainExecutionSporkEnforced() bool {
 	common.DealWithErr(err)
 	return active
 }
+
+func (ctx *accountVmContext) IsStateRootSporkEnforced() bool {
+	active, err := ctx.cacheStore.IsSporkActive(types.StateRootSpork)
+	common.DealWithErr(err)
+	return active
+}
+
+func (ctx *accountVmContext) IsEmbeddedRefundSporkEnforced() bool {
+	active, err := ctx.cacheStore.IsSporkActive(types.EmbeddedRefundSpork)
+	common.DealWithErr(err)
+	return active
+}

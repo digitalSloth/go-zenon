@@ -1,8 +1,10 @@
 package definition
 
 import (
+	"bytes"
 	"encoding/binary"
 	"math/big"
+	"strconv"
 	"strings"
 
 	"github.com/pkg/errors"
@@ -40,7 +42,6 @@ const (
 			{"name":"foreignProfile","type":"uint8"},
 			{"name":"profileConfig","type":"bytes"},
 			{"name":"chainBinding","type":"bytes"},
-			{"name":"minExecutors","type":"uint8"},
 			{"name":"proposerPolicy","type":"uint8"},
 			{"name":"finalityModel","type":"uint8"},
 			{"name":"status","type":"uint8"},
@@ -62,8 +63,6 @@ const (
 			{"name":"isGlobal","type":"bool"},
 			{"name":"scope","type":"uint8"},
 			{"name":"active","type":"bool"}]},
-		{"type":"function","name":"InitiateEscapeHatch","inputs":[
-			{"name":"domainId","type":"uint32"}]},
 		{"type":"function","name":"Deposit","inputs":[
 			{"name":"domainId","type":"uint32"},
 			{"name":"targetContract","type":"hash"},
@@ -112,7 +111,6 @@ const (
 			{"name":"foreignProfile","type":"uint8"},
 			{"name":"profileConfig","type":"bytes"},
 			{"name":"chainBinding","type":"bytes"},
-			{"name":"minExecutors","type":"uint8"},
 			{"name":"proposerPolicy","type":"uint8"},
 			{"name":"finalityModel","type":"uint8"},
 			{"name":"status","type":"uint8"},
@@ -270,11 +268,16 @@ const (
 
 		{"type":"variable","name":"pauseState","inputs":[
 			{"name":"submitPaused","type":"bool"},
-			{"name":"relayPaused","type":"bool"}
+			{"name":"relayPaused","type":"bool"},
+			{"name":"submitHeight","type":"uint64"},
+			{"name":"relayHeight","type":"uint64"}
 		]},
 
-		{"type":"variable","name":"escapeHatchRecord","inputs":[
-			{"name":"triggeredAtHeight","type":"uint64"}
+		{"type":"variable","name":"settlementChallenge","inputs":[
+			{"name":"scope","type":"string"},
+			{"name":"paramsHash","type":"hash"},
+			{"name":"startHeight","type":"uint64"},
+			{"name":"delay","type":"uint64"}
 		]},
 
 		{"type":"variable","name":"assetRegistryEntry","inputs":[
@@ -303,9 +306,8 @@ const (
 	SettlementReleaseWithdrawalsMethodName = "ReleaseWithdrawals"
 	SettlementCollectRewardMethodName      = "CollectReward"
 
-	SettlementRegisterExecutorMethodName    = "RegisterExecutor"
-	SettlementSetPeripheryConfigMethodName  = "SetPeripheryConfig"
-	SettlementInitiateEscapeHatchMethodName = "InitiateEscapeHatch"
+	SettlementRegisterExecutorMethodName   = "RegisterExecutor"
+	SettlementSetPeripheryConfigMethodName = "SetPeripheryConfig"
 
 	SettlementRegisterDomainMethodName     = "RegisterDomain"
 	SettlementSetDomainConfigMethodName    = "SetDomainConfig"
@@ -351,7 +353,7 @@ const (
 	approvedDAModeSetVariableName           = "approvedDAModeSet"
 	domainCounterVariableName               = "domainCounter"
 	PauseStateVariableName                  = "pauseState"
-	escapeHatchRecordVariableName           = "escapeHatchRecord"
+	settlementChallengeVariableName         = "settlementChallenge"
 	assetRegistryEntryVariableName          = "assetRegistryEntry"
 	messageStateVariableName                = "messageState"
 	validityKeyRegistryEntryVariableName    = "validityKeyRegistryEntry"
@@ -432,8 +434,8 @@ const (
 
 // Pause scopes
 const (
-	PauseScopeSubmit uint8 = iota // halts SubmitBatch
-	PauseScopeRelay               // halts RelayMessage registration, ReleaseWithdrawals release, fee settlement and CollectReward
+	PauseScopeSubmit uint8 = iota // halts SubmitBatch and input admission
+	PauseScopeRelay               // halts RelayMessage registration and ReleaseWithdrawals release; halts fee settlement and CollectReward only when global
 )
 
 var (
@@ -461,7 +463,6 @@ var (
 	validityKeyRegistryPrefix         = []byte{0x11} // reserved, key: verifyingKeyId (32B)
 	globalPauseStateKey               = []byte{0x12} // PauseState, singleton
 	domainPauseStatePrefix            = []byte{0x13} // PauseState, key: domainId (u32 BE)
-	escapeHatchPrefix                 = []byte{0x14} // EscapeHatchRecord, key: domainId (u32 BE)
 	domainConfigPrefix                = []byte{0x15} // DomainConfig, key: domainId (u32 BE)
 	assetConfigPrefix                 = []byte{0x16} // AssetConfig, key: domainId ‖ assetId (32B)
 	approvedDAModeSetPrefix           = []byte{0x17} // ApprovedDAModeSet, key: domainId (u32 BE)
@@ -477,7 +478,48 @@ var (
 	releaseRateLimitPrefix            = []byte{0x21} // key: domainId (u32 BE)
 	batchWithdrawalTotalPrefix        = []byte{0x22} // key: domainId ‖ batchId (u64 BE) ‖ assetId (32B)
 	inputChainHeadPrefix              = []byte{0x23} // InputChainHead, key: domainId (u32 BE)
+	settlementChallengePrefix         = []byte{0x24} // SettlementChallenge, key: SHA3-256(scope)
+	peakMaxOutboxPrefix               = []byte{0x25} // highest max_outbox_per_execution held, key: domainId (u32 BE)
+	lastInputMomentumPrefix           = []byte{0x26} // momentum height and ordinal of the last admitted input, key: domainId (u32 BE)
+
+	errNonCanonicalValue = errors.New("non-canonical settlement value")
 )
+
+// unpackVariable decodes data as the named Settlement variable into v.
+// It rejects data that packing the decoded values does not reproduce
+// byte for byte: trailing bytes, non-zero padding, and offsets other
+// than the canonical ones.
+func unpackVariable(v interface{}, name string, data []byte) error {
+	variable, ok := ABISettlement.Variables[name]
+	if !ok {
+		return errors.Errorf("unknown settlement variable %v", name)
+	}
+	values, err := variable.Inputs.UnpackValues(data)
+	if err != nil {
+		return err
+	}
+	repacked, err := variable.Inputs.Pack(values...)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(repacked, data) {
+		return errNonCanonicalValue
+	}
+	return ABISettlement.UnpackVariable(v, name, data)
+}
+
+// checkU256 returns constants.ErrSettlementValueOutOfRange unless
+// every value is non-nil, non-negative and below 2^256. The ABI packer
+// stores a wider value reduced modulo 2^256, so the check must run
+// before packing.
+func checkU256(values ...*big.Int) error {
+	for _, value := range values {
+		if value == nil || value.Sign() < 0 || value.BitLen() > 256 {
+			return constants.ErrSettlementValueOutOfRange
+		}
+	}
+	return nil
+}
 
 func uint32ToBytesBE(v uint32) []byte {
 	b := make([]byte, 4)
@@ -520,7 +562,6 @@ type DomainRecord struct {
 	ForeignProfile   uint8
 	ProfileConfig    []byte
 	ChainBinding     []byte
-	MinExecutors     uint8
 	ProposerPolicy   uint8
 	FinalityModel    uint8
 	Status           uint8
@@ -545,7 +586,6 @@ func (d *DomainRecord) Save(context db.DB) error {
 		d.ForeignProfile,
 		d.ProfileConfig,
 		d.ChainBinding,
-		d.MinExecutors,
 		d.ProposerPolicy,
 		d.FinalityModel,
 		d.Status,
@@ -640,7 +680,7 @@ func (d *DomainRecord) Delete(context db.DB) error {
 }
 
 func isDomainRecordKey(key []byte) bool {
-	return len(key) > 0 && key[0] == domainRecordPrefix[0]
+	return len(key) == 5 && key[0] == domainRecordPrefix[0]
 }
 func unmarshalDomainRecordKey(key []byte) (uint32, error) {
 	if !isDomainRecordKey(key) {
@@ -653,7 +693,7 @@ func parseDomainRecord(key, data []byte) (*DomainRecord, error) {
 		return nil, constants.ErrDataNonExistent
 	}
 	record := new(DomainRecord)
-	if err := ABISettlement.UnpackVariable(record, DomainRecordVariableName, data); err != nil {
+	if err := unpackVariable(record, DomainRecordVariableName, data); err != nil {
 		return nil, err
 	}
 	domainId, err := unmarshalDomainRecordKey(key)
@@ -716,6 +756,9 @@ func (b *BatchEntry) Save(context db.DB) error {
 	if feeTotal == nil {
 		feeTotal = new(big.Int)
 	}
+	if err := checkU256(feeTotal); err != nil {
+		return err
+	}
 	data, err := ABISettlement.PackVariable(
 		BatchEntryVariableName,
 		b.ProtocolVersion,
@@ -745,7 +788,7 @@ func (b *BatchEntry) Delete(context db.DB) error {
 }
 
 func isBatchEntryKey(key []byte) bool {
-	return len(key) > 0 && key[0] == batchEntryPrefix[0]
+	return len(key) == 13 && key[0] == batchEntryPrefix[0]
 }
 func unmarshalBatchEntryKey(key []byte) (uint32, uint64, error) {
 	if !isBatchEntryKey(key) {
@@ -760,7 +803,7 @@ func parseBatchEntry(key, data []byte) (*BatchEntry, error) {
 		return nil, constants.ErrDataNonExistent
 	}
 	entry := new(BatchEntry)
-	if err := ABISettlement.UnpackVariable(entry, BatchEntryVariableName, data); err != nil {
+	if err := unpackVariable(entry, BatchEntryVariableName, data); err != nil {
 		return nil, err
 	}
 	domainId, batchId, err := unmarshalBatchEntryKey(key)
@@ -814,7 +857,7 @@ func GetInputSequenceCursor(context db.DB, domainId uint32) (*InputSequenceCurso
 		return &InputSequenceCursor{DomainId: domainId}, nil
 	} else {
 		cursor := new(InputSequenceCursor)
-		if err := ABISettlement.UnpackVariable(cursor, InputSequenceCursorVariableName, data); err != nil {
+		if err := unpackVariable(cursor, InputSequenceCursorVariableName, data); err != nil {
 			return nil, err
 		}
 		cursor.DomainId = domainId
@@ -851,7 +894,7 @@ func GetDomainInputCounter(context db.DB, domainId uint32) (*DomainInputCounter,
 		return &DomainInputCounter{DomainId: domainId}, nil
 	} else {
 		counter := new(DomainInputCounter)
-		if err := ABISettlement.UnpackVariable(counter, DomainInputCounterVariableName, data); err != nil {
+		if err := unpackVariable(counter, DomainInputCounterVariableName, data); err != nil {
 			return nil, err
 		}
 		counter.DomainId = domainId
@@ -895,7 +938,7 @@ func GetDomainInputOrdinal(context db.DB, domainId uint32, ordinal uint64) (*Dom
 		return nil, err
 	} else if len(data) == 0 {
 		return nil, constants.ErrDataNonExistent
-	} else if err := ABISettlement.UnpackVariable(o, DomainInputOrdinalVariableName, data); err != nil {
+	} else if err := unpackVariable(o, DomainInputOrdinalVariableName, data); err != nil {
 		return nil, err
 	}
 	return o, nil
@@ -930,7 +973,7 @@ func GetInputChainHead(context db.DB, domainId uint32) (*InputChainHead, error) 
 		return &InputChainHead{DomainId: domainId}, nil
 	} else {
 		head := new(InputChainHead)
-		if err := ABISettlement.UnpackVariable(head, InputChainHeadVariableName, data); err != nil {
+		if err := unpackVariable(head, InputChainHeadVariableName, data); err != nil {
 			return nil, err
 		}
 		head.DomainId = domainId
@@ -963,7 +1006,7 @@ func GetReceivedInputCounter(context db.DB) (*ReceivedInputCounter, error) {
 		return &ReceivedInputCounter{Count: 0}, nil
 	} else {
 		counter := new(ReceivedInputCounter)
-		if err := ABISettlement.UnpackVariable(counter, receivedInputCounterVariableName, data); err != nil {
+		if err := unpackVariable(counter, receivedInputCounterVariableName, data); err != nil {
 			return nil, err
 		}
 		return counter, nil
@@ -986,6 +1029,9 @@ type CumulativeDepositTotal struct {
 }
 
 func (c *CumulativeDepositTotal) Save(context db.DB) error {
+	if err := checkU256(c.CumulativeDeposited, c.CumulativeCredited); err != nil {
+		return err
+	}
 	data, err := ABISettlement.PackVariable(
 		cumulativeDepositTotalVariableName,
 		c.CumulativeDeposited,
@@ -1004,7 +1050,7 @@ func GetCumulativeDepositTotal(context db.DB, domainId uint32, assetId types.Has
 		return &CumulativeDepositTotal{DomainId: domainId, AssetId: assetId, CumulativeDeposited: big.NewInt(0), CumulativeCredited: big.NewInt(0)}, nil
 	} else {
 		total := new(CumulativeDepositTotal)
-		if err := ABISettlement.UnpackVariable(total, cumulativeDepositTotalVariableName, data); err != nil {
+		if err := unpackVariable(total, cumulativeDepositTotalVariableName, data); err != nil {
 			return nil, err
 		}
 		total.DomainId = domainId
@@ -1052,6 +1098,9 @@ type ConservationCounters struct {
 }
 
 func (c *ConservationCounters) Save(context db.DB) error {
+	if err := checkU256(c.TotalDeposited, c.PendingWithdrawalReserve, c.TotalReleased); err != nil {
+		return err
+	}
 	data, err := ABISettlement.PackVariable(
 		conservationCountersVariableName,
 		c.TotalDeposited,
@@ -1077,7 +1126,7 @@ func GetConservationCounters(context db.DB, domainId uint32, assetId types.Hash)
 		}, nil
 	} else {
 		counters := new(ConservationCounters)
-		if err := ABISettlement.UnpackVariable(counters, conservationCountersVariableName, data); err != nil {
+		if err := unpackVariable(counters, conservationCountersVariableName, data); err != nil {
 			return nil, err
 		}
 		counters.DomainId = domainId
@@ -1108,6 +1157,9 @@ type ReleaseQueueEntry struct {
 }
 
 func (e *ReleaseQueueEntry) Save(context db.DB) error {
+	if err := checkU256(e.Amount); err != nil {
+		return err
+	}
 	data, err := ABISettlement.PackVariable(
 		releaseQueueEntryVariableName,
 		e.Recipient,
@@ -1128,7 +1180,7 @@ func parseReleaseQueueEntry(data []byte) (*ReleaseQueueEntry, error) {
 		return nil, constants.ErrDataNonExistent
 	}
 	entry := new(ReleaseQueueEntry)
-	if err := ABISettlement.UnpackVariable(entry, releaseQueueEntryVariableName, data); err != nil {
+	if err := unpackVariable(entry, releaseQueueEntryVariableName, data); err != nil {
 		return nil, err
 	}
 	return entry, nil
@@ -1177,7 +1229,7 @@ func GetReleaseQueueMeta(context db.DB, domainId uint32) (*ReleaseQueueMeta, err
 		return &ReleaseQueueMeta{DomainId: domainId, Head: 0, Tail: 0}, nil
 	} else {
 		meta := new(ReleaseQueueMeta)
-		if err := ABISettlement.UnpackVariable(meta, ReleaseQueueMetaVariableName, data); err != nil {
+		if err := unpackVariable(meta, ReleaseQueueMetaVariableName, data); err != nil {
 			return nil, err
 		}
 		meta.DomainId = domainId
@@ -1269,7 +1321,7 @@ func GetReleaseRateLimit(context db.DB, domainId uint32) (*ReleaseRateLimit, err
 		return &ReleaseRateLimit{DomainId: domainId}, nil
 	}
 	limit := new(ReleaseRateLimit)
-	if err := ABISettlement.UnpackVariable(limit, releaseRateLimitVariableName, data); err != nil {
+	if err := unpackVariable(limit, releaseRateLimitVariableName, data); err != nil {
 		return nil, err
 	}
 	limit.DomainId = domainId
@@ -1292,6 +1344,9 @@ func getBatchWithdrawalTotalKey(domainId uint32, batchId uint64, assetId types.H
 }
 
 func (t *BatchWithdrawalTotal) Save(context db.DB) error {
+	if err := checkU256(t.ContractAmount, t.RefundAmount); err != nil {
+		return err
+	}
 	data, err := ABISettlement.PackVariable(
 		batchWithdrawalTotalVariableName,
 		t.ContractAmount,
@@ -1317,7 +1372,7 @@ func GetBatchWithdrawalTotal(context db.DB, domainId uint32, batchId uint64, ass
 		}, nil
 	}
 	total := new(BatchWithdrawalTotal)
-	if err := ABISettlement.UnpackVariable(total, batchWithdrawalTotalVariableName, data); err != nil {
+	if err := unpackVariable(total, batchWithdrawalTotalVariableName, data); err != nil {
 		return nil, err
 	}
 	total.DomainId = domainId
@@ -1381,28 +1436,36 @@ const (
 // InputRecord is what Settlement folds into a domain's input hash chain
 // for each admitted input.
 type InputRecord struct {
-	InputEncoding  []byte // the input's canonical encoding
-	MomentumHeight uint64 // of the momentum that confirmed the send
-	MomentumTime   uint64 // its TimestampUnix
-	MomentumHash   types.Hash
-	L1Sender       types.Address // the send's Address
-	UsedPlasma     uint64        // the send's TotalPlasma
-	Fee            *big.Int      // the layer-one fee paid; nil is zero
+	InputEncoding        []byte // the input's canonical encoding
+	GlobalInputIndex     uint64 // the input's global input index
+	MomentumInputOrdinal uint32 // earlier inputs of the domain with this MomentumHeight
+	MomentumHeight       uint64 // of the momentum that confirmed the send
+	MomentumTime         uint64 // its TimestampUnix
+	MomentumHash         types.Hash
+	L1Sender             types.Address // the send's Address
+	UsedPlasma           uint64        // the send's TotalPlasma
+	Fee                  *big.Int      // the layer-one fee paid; nil is zero
+	RuntimeConfigHash    types.Hash    // SHA3-256 of the domain's runtimeConfig at the receive
 }
 
 // Encode returns len(InputEncoding) (u32 BE) ‖ InputEncoding ‖
+// GlobalInputIndex (u64 BE) ‖ MomentumInputOrdinal (u32 BE) ‖
 // MomentumHeight (u64 BE) ‖ MomentumTime (u64 BE) ‖ MomentumHash ‖
-// L1Sender (20 bytes) ‖ UsedPlasma (u64 BE) ‖ Fee (u256 BE).
+// L1Sender (20 bytes) ‖ UsedPlasma (u64 BE) ‖ Fee (u256 BE) ‖
+// RuntimeConfigHash.
 func (r *InputRecord) Encode() []byte {
 	return common.JoinBytes(
 		uint32ToBytesBE(uint32(len(r.InputEncoding))),
 		r.InputEncoding,
+		uint64ToBytesBE(r.GlobalInputIndex),
+		uint32ToBytesBE(r.MomentumInputOrdinal),
 		uint64ToBytesBE(r.MomentumHeight),
 		uint64ToBytesBE(r.MomentumTime),
 		r.MomentumHash.Bytes(),
 		r.L1Sender.Bytes(),
 		uint64ToBytesBE(r.UsedPlasma),
 		common.BigIntToBytes(r.Fee),
+		r.RuntimeConfigHash.Bytes(),
 	)
 }
 
@@ -1414,8 +1477,8 @@ func NextInputChainValue(prev types.Hash, record *InputRecord) types.Hash {
 // InputEncoding returns the canonical input encoding of the
 // ChunkedInputFinalize input that consumes r: input_kind, the finalize
 // send's hash, then target_contract, plasma_limit (u64 BE),
-// payload_hash and total_size (u64 BE) copied from r.
-func (r *ChunkedInputRecord) InputEncoding(sourceAccountBlockHash types.Hash) []byte {
+// payload_hash and total_size (u64 BE) copied from r, then chunksHash.
+func (r *ChunkedInputRecord) InputEncoding(sourceAccountBlockHash, chunksHash types.Hash) []byte {
 	return common.JoinBytes(
 		[]byte{InputKindChunkedInputFinalize},
 		sourceAccountBlockHash.Bytes(),
@@ -1423,10 +1486,26 @@ func (r *ChunkedInputRecord) InputEncoding(sourceAccountBlockHash types.Hash) []
 		uint64ToBytesBE(r.PlasmaLimit),
 		r.PayloadHash.Bytes(),
 		uint64ToBytesBE(r.TotalSize),
+		chunksHash.Bytes(),
 	)
 }
+
+// ChunksHash returns SHA3-256 of the chunk hashes stored for r's
+// attempt, chunk 0 to ChunkCount-1 in index order. It returns the read
+// error of the first missing entry.
+func (r *ChunkedInputRecord) ChunksHash(context db.DB) (types.Hash, error) {
+	hashes := make([]byte, 0, int(r.ChunkCount)*types.HashSize)
+	for i := uint32(0); i < r.ChunkCount; i++ {
+		chunk, err := GetChunkedInputChunk(context, ChunkedInputChunkKey{r.ChunkedInputRecordKey, r.StartHeight, i})
+		if err != nil {
+			return types.ZeroHash, err
+		}
+		hashes = append(hashes, chunk.ChunkHash.Bytes()...)
+	}
+	return types.BytesToHashPanic(crypto.Hash(hashes)), nil
+}
 func isChunkedInputRecordKey(key []byte) bool {
-	return len(key) > 0 && key[0] == chunkedInputRecordPrefix[0]
+	return len(key) == 57 && key[0] == chunkedInputRecordPrefix[0]
 }
 func unmarshalChunkedInputRecordKey(key []byte) (uint32, types.Address, types.Hash, error) {
 	if !isChunkedInputRecordKey(key) {
@@ -1448,7 +1527,7 @@ func parseChunkedInputRecord(key, data []byte) (*ChunkedInputRecord, error) {
 		return nil, constants.ErrDataNonExistent
 	}
 	record := new(ChunkedInputRecord)
-	if err := ABISettlement.UnpackVariable(record, chunkedInputRecordVariableName, data); err != nil {
+	if err := unpackVariable(record, chunkedInputRecordVariableName, data); err != nil {
 		return nil, err
 	}
 	domainId, caller, payloadHash, err := unmarshalChunkedInputRecordKey(key)
@@ -1469,26 +1548,32 @@ func GetChunkedInputRecord(context db.DB, domainId uint32, caller types.Address,
 	}
 }
 
-// GetChunkedInputRecordsByCaller returns every chunked-input record of
-// caller in domainId in ascending payloadHash order.
-func GetChunkedInputRecordsByCaller(context db.DB, domainId uint32, caller types.Address) ([]*ChunkedInputRecord, error) {
+// GetChunkedInputRecordsByCallerPage returns the records of caller in
+// domainId at positions [first, first+limit) of ascending payloadHash
+// order, and the number of records. It decodes only the records it
+// returns.
+func GetChunkedInputRecordsByCallerPage(context db.DB, domainId uint32, caller types.Address, first, limit uint64) ([]*ChunkedInputRecord, uint64, error) {
 	iterator := context.NewIterator(common.JoinBytes(chunkedInputRecordPrefix, uint32ToBytesBE(domainId), caller.Bytes()))
 	defer iterator.Release()
 	list := make([]*ChunkedInputRecord, 0)
+	count := uint64(0)
 	for iterator.Next() {
 		if len(iterator.Value()) == 0 {
 			continue
 		}
-		record, err := parseChunkedInputRecord(iterator.Key(), iterator.Value())
-		if err != nil {
-			return nil, err
+		if count >= first && count-first < limit {
+			record, err := parseChunkedInputRecord(iterator.Key(), iterator.Value())
+			if err != nil {
+				return nil, 0, err
+			}
+			list = append(list, record)
 		}
-		list = append(list, record)
+		count++
 	}
 	if iterator.Error() != nil {
-		return nil, iterator.Error()
+		return nil, 0, iterator.Error()
 	}
-	return list, nil
+	return list, count, nil
 }
 
 // ============================================================================
@@ -1529,7 +1614,7 @@ func GetChunkedInputChunk(context db.DB, key ChunkedInputChunkKey) (*ChunkedInpu
 		return nil, constants.ErrDataNonExistent
 	}
 	chunk := new(ChunkedInputChunk)
-	if err := ABISettlement.UnpackVariable(chunk, chunkedInputChunkVariableName, data); err != nil {
+	if err := unpackVariable(chunk, chunkedInputChunkVariableName, data); err != nil {
 		return nil, err
 	}
 	chunk.ChunkedInputChunkKey = key
@@ -1604,7 +1689,7 @@ func getChunkedInputStartQueueEntry(context db.DB, index uint64) (*ChunkedInputS
 		return nil, constants.ErrDataNonExistent
 	}
 	entry := new(ChunkedInputStartQueueEntry)
-	if err := ABISettlement.UnpackVariable(entry, chunkedInputStartQueueEntryVariableName, data); err != nil {
+	if err := unpackVariable(entry, chunkedInputStartQueueEntryVariableName, data); err != nil {
 		return nil, err
 	}
 	entry.Index = index
@@ -1638,7 +1723,7 @@ func GetChunkedInputStartQueueMeta(context db.DB) (*ChunkedInputStartQueueMeta, 
 		return &ChunkedInputStartQueueMeta{}, nil
 	}
 	meta := new(ChunkedInputStartQueueMeta)
-	if err := ABISettlement.UnpackVariable(meta, chunkedInputStartQueueMetaVariableName, data); err != nil {
+	if err := unpackVariable(meta, chunkedInputStartQueueMetaVariableName, data); err != nil {
 		return nil, err
 	}
 	return meta, nil
@@ -1767,7 +1852,7 @@ func GetExecutorSet(context db.DB) ([]*ExecutorSetMember, error) {
 			continue
 		}
 		member := new(ExecutorSetMember)
-		if err := ABISettlement.UnpackVariable(member, ExecutorSetMemberVariableName, iterator.Value()); err != nil {
+		if err := unpackVariable(member, ExecutorSetMemberVariableName, iterator.Value()); err != nil {
 			return nil, err
 		}
 		list = append(list, member)
@@ -1785,6 +1870,9 @@ type PeripheryConfig struct {
 }
 
 func (c *PeripheryConfig) Save(context db.DB) error {
+	if err := checkU256(c.ZnnPerByteOfPayload, c.ZnnPerByteOfState); err != nil {
+		return err
+	}
 	data, err := ABISettlement.PackVariable(
 		peripheryConfigVariableName,
 		c.ZnnPerByteOfPayload,
@@ -1805,7 +1893,7 @@ func GetPeripheryConfig(context db.DB) (*PeripheryConfig, error) {
 		return nil, constants.ErrDataNonExistent
 	} else {
 		config := new(PeripheryConfig)
-		if err := ABISettlement.UnpackVariable(config, peripheryConfigVariableName, data); err != nil {
+		if err := unpackVariable(config, peripheryConfigVariableName, data); err != nil {
 			return nil, err
 		}
 		return config, nil
@@ -1823,6 +1911,9 @@ type PendingFee struct {
 }
 
 func (p *PendingFee) Save(context db.DB) error {
+	if err := checkU256(p.Amount); err != nil {
+		return err
+	}
 	data, err := ABISettlement.PackVariable(
 		pendingFeeVariableName,
 		p.PillarName,
@@ -1838,8 +1929,11 @@ func (p *PendingFee) Delete(context db.DB) error {
 }
 
 func parsePendingFee(key, data []byte) (*PendingFee, error) {
+	if len(key) != 41 {
+		return nil, errors.Errorf("invalid key! Not pending fee key")
+	}
 	fee := new(PendingFee)
-	if err := ABISettlement.UnpackVariable(fee, pendingFeeVariableName, data); err != nil {
+	if err := unpackVariable(fee, pendingFeeVariableName, data); err != nil {
 		return nil, err
 	}
 	fee.Epoch = bytesBEToUint64(key[1:9])
@@ -1903,8 +1997,11 @@ func (e *FeeEpoch) Delete(context db.DB) error {
 }
 
 func parseFeeEpoch(key, data []byte) (*FeeEpoch, error) {
+	if len(key) != 9 {
+		return nil, errors.Errorf("invalid key! Not fee epoch key")
+	}
 	epoch := new(FeeEpoch)
-	if err := ABISettlement.UnpackVariable(epoch, feeEpochVariableName, data); err != nil {
+	if err := unpackVariable(epoch, feeEpochVariableName, data); err != nil {
 		return nil, err
 	}
 	epoch.Epoch = bytesBEToUint64(key[1:9])
@@ -1951,6 +2048,9 @@ type FeeCounters struct {
 }
 
 func (c *FeeCounters) Save(context db.DB) error {
+	if err := checkU256(c.TotalFeesCollected, c.TotalFeesBurned, c.TotalFeesCredited, c.TotalRewardsCollected, c.TotalFeesAccrued); err != nil {
+		return err
+	}
 	data, err := ABISettlement.PackVariable(
 		feeCountersVariableName,
 		c.TotalFeesCollected,
@@ -1979,7 +2079,7 @@ func GetFeeCounters(context db.DB) (*FeeCounters, error) {
 		}, nil
 	} else {
 		counters := new(FeeCounters)
-		if err := ABISettlement.UnpackVariable(counters, feeCountersVariableName, data); err != nil {
+		if err := unpackVariable(counters, feeCountersVariableName, data); err != nil {
 			return nil, err
 		}
 		return counters, nil
@@ -2017,7 +2117,7 @@ func GetDomainConfig(context db.DB, domainId uint32) (*DomainConfig, error) {
 		return nil, constants.ErrDataNonExistent
 	} else {
 		config := new(DomainConfig)
-		if err := ABISettlement.UnpackVariable(config, domainConfigVariableName, data); err != nil {
+		if err := unpackVariable(config, domainConfigVariableName, data); err != nil {
 			return nil, err
 		}
 		config.DomainId = domainId
@@ -2035,6 +2135,9 @@ func AssetConfigKey(domainId uint32, assetId types.Hash) []byte {
 	return common.JoinBytes(assetConfigPrefix, uint32ToBytesBE(domainId), assetId.Bytes())
 }
 func (c *AssetConfig) Save(context db.DB) error {
+	if err := checkU256(c.MaxBatchWithdrawal); err != nil {
+		return err
+	}
 	data, err := ABISettlement.PackVariable(
 		AssetConfigVariableName,
 		c.MaxBatchWithdrawal,
@@ -2051,7 +2154,7 @@ func GetAssetConfig(context db.DB, domainId uint32, assetId types.Hash) (*AssetC
 		return nil, constants.ErrDataNonExistent
 	} else {
 		config := new(AssetConfig)
-		if err := ABISettlement.UnpackVariable(config, AssetConfigVariableName, data); err != nil {
+		if err := unpackVariable(config, AssetConfigVariableName, data); err != nil {
 			return nil, err
 		}
 		config.DomainId = domainId
@@ -2086,7 +2189,7 @@ func GetApprovedDAModeSet(context db.DB, domainId uint32) (*ApprovedDAModeSet, e
 		return &ApprovedDAModeSet{DomainId: domainId}, nil
 	} else {
 		set := new(ApprovedDAModeSet)
-		if err := ABISettlement.UnpackVariable(set, approvedDAModeSetVariableName, data); err != nil {
+		if err := unpackVariable(set, approvedDAModeSetVariableName, data); err != nil {
 			return nil, err
 		}
 		set.DomainId = domainId
@@ -2107,7 +2210,7 @@ func GetLastDomainId(context db.DB) (uint32, error) {
 		return 0, nil
 	} else {
 		counter := new(domainCounter)
-		if err := ABISettlement.UnpackVariable(counter, domainCounterVariableName, data); err != nil {
+		if err := unpackVariable(counter, domainCounterVariableName, data); err != nil {
 			return 0, err
 		}
 		return counter.LastDomainId, nil
@@ -2129,8 +2232,11 @@ func GetRotationChangedHeight(context db.DB) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if len(data) != 8 {
+	if len(data) == 0 {
 		return 0, nil
+	}
+	if len(data) != 8 {
+		return 0, errors.Errorf("invalid rotation changed height length %d", len(data))
 	}
 	return binary.BigEndian.Uint64(data), nil
 }
@@ -2141,6 +2247,70 @@ func SetRotationChangedHeight(context db.DB, height uint64) error {
 	return context.Put(rotationChangedHeightKey, uint64ToBytesBE(height))
 }
 
+func getPeakMaxOutboxKey(domainId uint32) []byte {
+	return common.JoinBytes(peakMaxOutboxPrefix, uint32ToBytesBE(domainId))
+}
+
+// GetPeakMaxOutboxPerExecution returns the highest
+// max_outbox_per_execution domainId's runtimeConfig has held. It
+// returns constants.ErrDataNonExistent when none is stored and an
+// error when the stored value is not exactly 2 bytes.
+func GetPeakMaxOutboxPerExecution(context db.DB, domainId uint32) (uint16, error) {
+	data, err := context.Get(getPeakMaxOutboxKey(domainId))
+	if err != nil {
+		return 0, err
+	}
+	if len(data) == 0 {
+		return 0, constants.ErrDataNonExistent
+	}
+	if len(data) != 2 {
+		return 0, errors.Errorf("invalid peak max outbox length %d", len(data))
+	}
+	return binary.BigEndian.Uint16(data), nil
+}
+
+// RaisePeakMaxOutboxPerExecution stores max(stored, value) as 2 bytes
+// big-endian.
+func RaisePeakMaxOutboxPerExecution(context db.DB, domainId uint32, value uint16) error {
+	peak, err := GetPeakMaxOutboxPerExecution(context, domainId)
+	if err != nil && err != constants.ErrDataNonExistent {
+		return err
+	}
+	if err == nil && peak >= value {
+		return nil
+	}
+	return context.Put(getPeakMaxOutboxKey(domainId), binary.BigEndian.AppendUint16(nil, value))
+}
+
+// LastInputMomentumKey returns the storage key of domainId's last
+// admitted input's momentum_height and momentum_input_ordinal.
+func LastInputMomentumKey(domainId uint32) []byte {
+	return common.JoinBytes(lastInputMomentumPrefix, uint32ToBytesBE(domainId))
+}
+
+// GetLastInputMomentum returns the momentum_height and
+// momentum_input_ordinal of domainId's last admitted input. It returns
+// constants.ErrDataNonExistent when the domain has admitted none and an
+// error when the stored value is not exactly 12 bytes.
+func GetLastInputMomentum(context db.DB, domainId uint32) (uint64, uint32, error) {
+	data, err := context.Get(LastInputMomentumKey(domainId))
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(data) == 0 {
+		return 0, 0, constants.ErrDataNonExistent
+	}
+	if len(data) != 12 {
+		return 0, 0, errors.Errorf("invalid last input momentum length %d", len(data))
+	}
+	return binary.BigEndian.Uint64(data[:8]), binary.BigEndian.Uint32(data[8:]), nil
+}
+
+// SetLastInputMomentum stores height (u64 BE) ‖ ordinal (u32 BE).
+func SetLastInputMomentum(context db.DB, domainId uint32, height uint64, ordinal uint32) error {
+	return context.Put(LastInputMomentumKey(domainId), common.JoinBytes(uint64ToBytesBE(height), uint32ToBytesBE(ordinal)))
+}
+
 // ============================================================================
 // Pause state (global singleton + per-domain)
 // ============================================================================
@@ -2148,14 +2318,49 @@ func SetRotationChangedHeight(context db.DB, height uint64) error {
 type PauseState struct {
 	SubmitPaused bool
 	RelayPaused  bool
+	// SubmitHeight and RelayHeight are the heights of the scope's last
+	// set or lift; 0 when the scope was never set.
+	SubmitHeight uint64
+	RelayHeight  uint64
 }
 
-func (p *PauseState) SaveGlobal(context db.DB) error {
-	data, err := ABISettlement.PackVariable(
+func (p *PauseState) pack() ([]byte, error) {
+	return ABISettlement.PackVariable(
 		PauseStateVariableName,
 		p.SubmitPaused,
 		p.RelayPaused,
+		p.SubmitHeight,
+		p.RelayHeight,
 	)
+}
+
+func (p *PauseState) of(scope uint8) (paused bool, height uint64) {
+	if scope == PauseScopeSubmit {
+		return p.SubmitPaused, p.SubmitHeight
+	}
+	return p.RelayPaused, p.RelayHeight
+}
+
+// InForce reports whether scope is set, not lifted, and
+// height < its set height + constants.MaxPauseDuration.
+func (p *PauseState) InForce(scope uint8, height uint64) bool {
+	paused, set := p.of(scope)
+	return paused && height < set+constants.MaxPauseDuration
+}
+
+// EndHeight returns the height at which scope's last pause ended or
+// ends: set height + MaxPauseDuration while set, the lift height once
+// lifted, 0 when never set.
+func (p *PauseState) EndHeight(scope uint8) uint64 {
+	paused, height := p.of(scope)
+	if paused {
+		return height + constants.MaxPauseDuration
+	}
+	return height
+}
+
+func (p *PauseState) SaveGlobal(context db.DB) error {
+	data, err := p.pack()
 	if err != nil {
 		return err
 	}
@@ -2168,7 +2373,7 @@ func GetGlobalPauseState(context db.DB) (*PauseState, error) {
 		return &PauseState{}, nil
 	} else {
 		state := new(PauseState)
-		if err := ABISettlement.UnpackVariable(state, PauseStateVariableName, data); err != nil {
+		if err := unpackVariable(state, PauseStateVariableName, data); err != nil {
 			return nil, err
 		}
 		return state, nil
@@ -2179,11 +2384,7 @@ func DomainPauseStateKey(domainId uint32) []byte {
 	return common.JoinBytes(domainPauseStatePrefix, uint32ToBytesBE(domainId))
 }
 func (p *PauseState) SaveDomain(context db.DB, domainId uint32) error {
-	data, err := ABISettlement.PackVariable(
-		PauseStateVariableName,
-		p.SubmitPaused,
-		p.RelayPaused,
-	)
+	data, err := p.pack()
 	if err != nil {
 		return err
 	}
@@ -2197,7 +2398,7 @@ func GetDomainPauseState(context db.DB, domainId uint32) (*PauseState, error) {
 		return &PauseState{}, nil
 	} else {
 		state := new(PauseState)
-		if err := ABISettlement.UnpackVariable(state, PauseStateVariableName, data); err != nil {
+		if err := unpackVariable(state, PauseStateVariableName, data); err != nil {
 			return nil, err
 		}
 		return state, nil
@@ -2220,8 +2421,11 @@ func GetDomainPauseStates(context db.DB) ([]*DomainPauseState, error) {
 		if len(iterator.Value()) == 0 {
 			continue
 		}
+		if len(iterator.Key()) != 5 {
+			return nil, errors.Errorf("invalid key! Not domain pause state key")
+		}
 		state := new(DomainPauseState)
-		if err := ABISettlement.UnpackVariable(&state.PauseState, PauseStateVariableName, iterator.Value()); err != nil {
+		if err := unpackVariable(&state.PauseState, PauseStateVariableName, iterator.Value()); err != nil {
 			return nil, err
 		}
 		state.DomainId = bytesBEToUint32(iterator.Key()[1:5])
@@ -2233,101 +2437,267 @@ func GetDomainPauseStates(context db.DB) ([]*DomainPauseState, error) {
 	return list, nil
 }
 
-// IsSubmitPaused reports whether SUBMIT is paused globally or for domainId.
-func IsSubmitPaused(context db.DB, domainId uint32) (bool, error) {
+func pausedIn(context db.DB, scope uint8, domainId uint32, height uint64) (bool, error) {
 	global, err := GetGlobalPauseState(context)
 	if err != nil {
 		return false, err
 	}
-	if global.SubmitPaused {
+	if global.InForce(scope, height) {
 		return true, nil
 	}
 	domain, err := GetDomainPauseState(context, domainId)
 	if err != nil {
 		return false, err
 	}
-	return domain.SubmitPaused, nil
+	return domain.InForce(scope, height), nil
 }
 
-// IsRelayPaused reports whether RELAY is paused globally or for domainId.
-func IsRelayPaused(context db.DB, domainId uint32) (bool, error) {
+// IsSubmitPaused reports whether PAUSE_SUBMIT is in force at height
+// globally or for domainId.
+func IsSubmitPaused(context db.DB, domainId uint32, height uint64) (bool, error) {
+	return pausedIn(context, PauseScopeSubmit, domainId, height)
+}
+
+// IsRelayPaused reports whether PAUSE_RELAY is in force at height
+// globally or for domainId.
+func IsRelayPaused(context db.DB, domainId uint32, height uint64) (bool, error) {
+	return pausedIn(context, PauseScopeRelay, domainId, height)
+}
+
+// IsRelayPausedGlobally reports whether the global PAUSE_RELAY is in
+// force at height.
+func IsRelayPausedGlobally(context db.DB, height uint64) (bool, error) {
 	global, err := GetGlobalPauseState(context)
 	if err != nil {
 		return false, err
 	}
-	if global.RelayPaused {
-		return true, nil
-	}
-	domain, err := GetDomainPauseState(context, domainId)
-	if err != nil {
-		return false, err
-	}
-	return domain.RelayPaused, nil
+	return global.InForce(PauseScopeRelay, height), nil
 }
 
-// IsRelayPausedAnywhere reports whether RELAY is paused globally or for any
-// domainId whose pause record has RelayPaused set.
-func IsRelayPausedAnywhere(context db.DB) (bool, error) {
-	global, err := GetGlobalPauseState(context)
-	if err != nil {
-		return false, err
+// BacklogSince returns record.BacklogSinceHeight, raised to the end
+// height of every PAUSE_SUBMIT in global or domain that has ended at
+// or before height; 0 when BacklogSinceHeight is 0.
+func BacklogSince(record *DomainRecord, global, domain *PauseState, height uint64) uint64 {
+	since := record.BacklogSinceHeight
+	if since == 0 {
+		return 0
 	}
-	if global.RelayPaused {
-		return true, nil
-	}
-	iterator := context.NewIterator(domainPauseStatePrefix)
-	defer iterator.Release()
-	for iterator.Next() {
-		if len(iterator.Value()) == 0 {
-			continue
-		}
-		state := new(PauseState)
-		if err := ABISettlement.UnpackVariable(state, PauseStateVariableName, iterator.Value()); err != nil {
-			return false, err
-		}
-		if state.RelayPaused {
-			return true, nil
+	for _, p := range []*PauseState{global, domain} {
+		if end := p.EndHeight(PauseScopeSubmit); end != 0 && end <= height {
+			since = max(since, end)
 		}
 	}
-	return false, iterator.Error()
+	return since
 }
 
 // ============================================================================
-// Escape-hatch record (per domain, stub)
+// Settlement challenge (per scope)
 // ============================================================================
 
-type EscapeHatchRecord struct {
-	DomainId          uint32
-	TriggeredAtHeight uint64
+// SettlementChallenge is the pending time challenge of one scope. It
+// is deleted when the challenge completes.
+type SettlementChallenge struct {
+	Scope       string
+	ParamsHash  types.Hash
+	StartHeight uint64
+	// Delay is the delay in force when the challenge started.
+	Delay uint64
 }
 
-func getEscapeHatchKey(domainId uint32) []byte {
-	return common.JoinBytes(escapeHatchPrefix, uint32ToBytesBE(domainId))
+func settlementChallengeKey(scope string) []byte {
+	return common.JoinBytes(settlementChallengePrefix, crypto.Hash([]byte(scope)))
 }
-func (r *EscapeHatchRecord) Save(context db.DB) error {
+
+// RegisterDomainParamsHash returns the params hash of a RegisterDomain
+// runtime-config challenge: SHA3-256 over domainId (u32 big-endian),
+// the candidate stfSpecHash (32 bytes), withdrawalDelay and
+// runtimeUpgradeDelay (u64 big-endian each).
+func RegisterDomainParamsHash(domainId uint32, stfSpecHash types.Hash, withdrawalDelay, runtimeUpgradeDelay uint64) types.Hash {
+	return types.BytesToHashPanic(crypto.Hash(
+		common.Uint32ToBytes(domainId),
+		stfSpecHash.Bytes(),
+		common.Uint64ToBytes(withdrawalDelay),
+		common.Uint64ToBytes(runtimeUpgradeDelay),
+	))
+}
+
+// SetDomainConfigParamsHash returns the params hash of a
+// SetDomainConfig challenge: SHA3-256 over domainId (u32 big-endian),
+// withdrawalDelay and runtimeUpgradeDelay (u64 big-endian each).
+func SetDomainConfigParamsHash(domainId uint32, withdrawalDelay, runtimeUpgradeDelay uint64) types.Hash {
+	return types.BytesToHashPanic(crypto.Hash(
+		common.Uint32ToBytes(domainId),
+		common.Uint64ToBytes(withdrawalDelay),
+		common.Uint64ToBytes(runtimeUpgradeDelay),
+	))
+}
+
+// SetAssetConfigParamsHash returns the params hash of a SetAssetConfig
+// challenge: SHA3-256 over domainId (u32 big-endian), assetId (32
+// bytes) and maxBatchWithdrawal (big-endian bytes of the integer).
+func SetAssetConfigParamsHash(domainId uint32, assetId types.Hash, maxBatchWithdrawal *big.Int) types.Hash {
+	return types.BytesToHashPanic(crypto.Hash(
+		common.Uint32ToBytes(domainId),
+		assetId.Bytes(),
+		common.BigIntToBytes(maxBatchWithdrawal),
+	))
+}
+
+// SetApprovedDAModesParamsHash returns the params hash of a
+// SetApprovedDAModes challenge: SHA3-256 over domainId (u32
+// big-endian) and the raw modes bytes.
+func SetApprovedDAModesParamsHash(domainId uint32, modes []byte) types.Hash {
+	return types.BytesToHashPanic(crypto.Hash(common.Uint32ToBytes(domainId), modes))
+}
+
+// SetPeripheryConfigParamsHash returns the params hash of a
+// SetPeripheryConfig challenge: SHA3-256 over znnPerByteOfPayload and
+// znnPerByteOfState (big-endian bytes of each integer) and
+// fallbackDelay (u64 big-endian).
+func SetPeripheryConfigParamsHash(znnPerByteOfPayload, znnPerByteOfState *big.Int, fallbackDelay uint64) types.Hash {
+	return types.BytesToHashPanic(crypto.Hash(
+		common.BigIntToBytes(znnPerByteOfPayload),
+		common.BigIntToBytes(znnPerByteOfState),
+		common.Uint64ToBytes(fallbackDelay),
+	))
+}
+
+func (c *SettlementChallenge) Save(context db.DB) error {
 	data, err := ABISettlement.PackVariable(
-		escapeHatchRecordVariableName,
-		r.TriggeredAtHeight,
+		settlementChallengeVariableName,
+		c.Scope,
+		c.ParamsHash,
+		c.StartHeight,
+		c.Delay,
 	)
 	if err != nil {
 		return err
 	}
-	return context.Put(getEscapeHatchKey(r.DomainId), data)
+	return context.Put(settlementChallengeKey(c.Scope), data)
 }
-func GetEscapeHatchRecord(context db.DB, domainId uint32) (*EscapeHatchRecord, error) {
-	key := getEscapeHatchKey(domainId)
-	if data, err := context.Get(key); err != nil {
+
+func (c *SettlementChallenge) Delete(context db.DB) error {
+	return context.Delete(settlementChallengeKey(c.Scope))
+}
+
+func parseSettlementChallenge(data []byte) (*SettlementChallenge, error) {
+	c := new(SettlementChallenge)
+	if err := unpackVariable(c, settlementChallengeVariableName, data); err != nil {
 		return nil, err
-	} else if len(data) == 0 {
+	}
+	return c, nil
+}
+
+// GetSettlementChallenge returns constants.ErrDataNonExistent when
+// scope has no stored challenge.
+func GetSettlementChallenge(context db.DB, scope string) (*SettlementChallenge, error) {
+	data, err := context.Get(settlementChallengeKey(scope))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
 		return nil, constants.ErrDataNonExistent
-	} else {
-		record := new(EscapeHatchRecord)
-		if err := ABISettlement.UnpackVariable(record, escapeHatchRecordVariableName, data); err != nil {
+	}
+	return parseSettlementChallenge(data)
+}
+
+// GetSettlementChallenges returns every stored challenge in key order.
+func GetSettlementChallenges(context db.DB) ([]*SettlementChallenge, error) {
+	iterator := context.NewIterator(settlementChallengePrefix)
+	defer iterator.Release()
+	list := make([]*SettlementChallenge, 0)
+	for iterator.Next() {
+		if len(iterator.Value()) == 0 {
+			continue
+		}
+		c, err := parseSettlementChallenge(iterator.Value())
+		if err != nil {
 			return nil, err
 		}
-		record.DomainId = domainId
-		return record, nil
+		list = append(list, c)
 	}
+	if iterator.Error() != nil {
+		return nil, iterator.Error()
+	}
+	return list, nil
+}
+
+// ChallengeTiming is the schedule of a pending challenge at one height.
+type ChallengeTiming struct {
+	// DueHeight is the first height at which the challenge can
+	// complete, shifted by every covering pause.
+	DueHeight uint64
+	// ExpiresAtHeight is the first height at which the challenge can no
+	// longer complete: DueHeight + ChallengeValidityWindow + 1.
+	ExpiresAtHeight uint64
+	// Paused is true while a covering pause is in force.
+	Paused bool
+}
+
+// IsPending reports whether the challenge can still complete at
+// height.
+func (t ChallengeTiming) IsPending(height uint64) bool {
+	return height < t.ExpiresAtHeight
+}
+
+// ChallengeDomainId returns the domain a challenge scope concerns.
+// Scopes of the form "<method>/<domainId>[/<asset>]" are domain
+// scoped; any other scope is network-wide and returns false.
+func ChallengeDomainId(scope string) (uint32, bool) {
+	parts := strings.Split(scope, "/")
+	if len(parts) < 2 {
+		return 0, false
+	}
+	id, err := strconv.ParseUint(parts[1], 10, 32)
+	if err != nil {
+		return 0, false
+	}
+	return uint32(id), true
+}
+
+// ComputeChallengeTiming returns the schedule of c at height. The
+// covering pauses are the PAUSE_SUBMIT and PAUSE_RELAY records of
+// global and, for a domain-scoped challenge, of domain (nil for a
+// network-wide one). The effective start is the latest end of those
+// records that lies above c.StartHeight (a pause that ended earlier
+// leaves it unchanged), and the challenge is due at the effective start
+// plus c.Delay. It never completes while a covering pause is in force.
+func ComputeChallengeTiming(c *SettlementChallenge, global, domain *PauseState, height uint64) ChallengeTiming {
+	start := c.StartHeight
+	paused := false
+	for _, p := range []*PauseState{global, domain} {
+		if p == nil {
+			continue
+		}
+		for _, scope := range []uint8{PauseScopeSubmit, PauseScopeRelay} {
+			start = max(start, p.EndHeight(scope))
+			if p.InForce(scope, height) {
+				paused = true
+			}
+		}
+	}
+	due := start + c.Delay
+	return ChallengeTiming{
+		DueHeight:       due,
+		ExpiresAtHeight: due + constants.ChallengeValidityWindow + 1,
+		Paused:          paused,
+	}
+}
+
+// GetChallengeTiming reads the covering pause records from context and
+// returns ComputeChallengeTiming of c at height.
+func GetChallengeTiming(context db.DB, c *SettlementChallenge, height uint64) (ChallengeTiming, error) {
+	global, err := GetGlobalPauseState(context)
+	if err != nil {
+		return ChallengeTiming{}, err
+	}
+	var domain *PauseState
+	if id, ok := ChallengeDomainId(c.Scope); ok {
+		if domain, err = GetDomainPauseState(context, id); err != nil {
+			return ChallengeTiming{}, err
+		}
+	}
+	return ComputeChallengeTiming(c, global, domain, height), nil
 }
 
 // ============================================================================
@@ -2354,6 +2724,9 @@ func getAssetRegistryKey(domainId uint32, assetId types.Hash) []byte {
 	return common.JoinBytes(assetRegistryPrefix, uint32ToBytesBE(domainId), assetId.Bytes())
 }
 func (e *AssetRegistryEntry) Save(context db.DB) error {
+	if err := checkU256(e.ProvenForeignLocks, e.MintedSupply, e.BurnedSupply, e.AuthorizedForeignRelease); err != nil {
+		return err
+	}
 	data, err := ABISettlement.PackVariable(
 		assetRegistryEntryVariableName,
 		e.CustodyMode,
@@ -2378,7 +2751,7 @@ func GetAssetRegistryEntry(context db.DB, domainId uint32, assetId types.Hash) (
 		return nil, constants.ErrDataNonExistent
 	} else {
 		entry := new(AssetRegistryEntry)
-		if err := ABISettlement.UnpackVariable(entry, assetRegistryEntryVariableName, data); err != nil {
+		if err := unpackVariable(entry, assetRegistryEntryVariableName, data); err != nil {
 			return nil, err
 		}
 		entry.DomainId = domainId
@@ -2419,7 +2792,7 @@ func GetMessageStateEntry(context db.DB, outboxId types.Hash) (*MessageStateEntr
 		return nil, constants.ErrDataNonExistent
 	} else {
 		entry := new(MessageStateEntry)
-		if err := ABISettlement.UnpackVariable(entry, messageStateVariableName, data); err != nil {
+		if err := unpackVariable(entry, messageStateVariableName, data); err != nil {
 			return nil, err
 		}
 		entry.OutboxId = outboxId
@@ -2456,7 +2829,7 @@ func GetValidityKeyRegistryEntry(context db.DB, verifyingKeyId types.Hash) (*Val
 		return nil, constants.ErrDataNonExistent
 	} else {
 		entry := new(ValidityKeyRegistryEntry)
-		if err := ABISettlement.UnpackVariable(entry, validityKeyRegistryEntryVariableName, data); err != nil {
+		if err := unpackVariable(entry, validityKeyRegistryEntryVariableName, data); err != nil {
 			return nil, err
 		}
 		entry.VerifyingKeyId = verifyingKeyId

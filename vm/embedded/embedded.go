@@ -105,7 +105,6 @@ func applySettlementDiffs(contracts map[types.Address]*embeddedImplementation) {
 			cabi.SettlementSetAssetConfigMethodName:       &implementation.SettlementSetAssetConfigMethod{MethodName: cabi.SettlementSetAssetConfigMethodName},
 			cabi.SettlementSetApprovedDAModesMethodName:   &implementation.SettlementSetApprovedDAModesMethod{MethodName: cabi.SettlementSetApprovedDAModesMethodName},
 			cabi.SettlementPauseMethodName:                &implementation.SettlementPauseMethod{MethodName: cabi.SettlementPauseMethodName},
-			cabi.SettlementInitiateEscapeHatchMethodName:  &implementation.SettlementInitiateEscapeHatchMethod{MethodName: cabi.SettlementInitiateEscapeHatchMethodName},
 			cabi.SettlementDepositMethodName:              &implementation.SettlementDepositMethod{MethodName: cabi.SettlementDepositMethodName},
 			cabi.SettlementSubmitBatchMethodName:          &implementation.SettlementSubmitBatchMethod{MethodName: cabi.SettlementSubmitBatchMethodName},
 			cabi.SettlementChunkedInputStartMethodName:    &implementation.SettlementChunkedInputStartMethod{MethodName: cabi.SettlementChunkedInputStartMethodName},
@@ -335,7 +334,11 @@ func buildEmbeddedVariants() {
 // enforced at the momentum it acknowledges. The key therefore closes the
 // ladder downwards, so that a lower rung is set whenever a higher one is.
 // The Dynamic Plasma, PTLC and Offchain Execution sporks came after
-// the ladder and are independent bits.
+// the ladder and are independent bits, except that the Offchain
+// Execution spork takes effect only once the State Root spork is
+// enforced, because Settlement's inputs are read through state proofs,
+// and the Embedded Refund spork too, because Settlement sends to other
+// embedded contracts that must be able to refund a failed send.
 func sporkVariantKey(context vm_context.AccountVmContext) int {
 	key := 0
 	if context.IsAcceleratorSporkEnforced() {
@@ -353,7 +356,8 @@ func sporkVariantKey(context vm_context.AccountVmContext) int {
 	if context.IsPtlcSporkEnforced() {
 		key |= ptlcSporkBit
 	}
-	if context.IsOffchainExecutionSporkEnforced() {
+	if context.IsOffchainExecutionSporkEnforced() && context.IsStateRootSporkEnforced() &&
+		context.IsEmbeddedRefundSporkEnforced() {
 		key |= settlementSporkBit
 	}
 	if key&htlcSporkBit != 0 {

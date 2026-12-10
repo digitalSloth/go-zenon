@@ -2,6 +2,7 @@ package definition
 
 import (
 	"bytes"
+	"encoding/binary"
 	"encoding/hex"
 	"math/big"
 	"strings"
@@ -53,7 +54,6 @@ func TestDomainRecord_RoundTrip_FullFields(t *testing.T) {
 		ForeignProfile:   ForeignProfileNone,
 		ProfileConfig:    []byte("attester-policy-config"),
 		ChainBinding:     []byte("chain-binding-blob"),
-		MinExecutors:     2,
 		ProposerPolicy:   ProposerPolicySingle,
 		FinalityModel:    FinalityModelDelay,
 		Status:           DomainStatusActive,
@@ -73,7 +73,7 @@ func TestDomainRecord_RoundTrip_FullFields(t *testing.T) {
 		got.StfSpecHash != record.StfSpecHash || got.GenesisStateRoot != record.GenesisStateRoot ||
 		!bytes.Equal(got.RuntimeConfig, record.RuntimeConfig) || got.InputSource != record.InputSource ||
 		got.ExecProfile != record.ExecProfile || got.ForeignProfile != record.ForeignProfile ||
-		got.MinExecutors != record.MinExecutors || got.ProposerPolicy != record.ProposerPolicy ||
+		got.ProposerPolicy != record.ProposerPolicy ||
 		got.FinalityModel != record.FinalityModel || got.Status != record.Status {
 		t.Fatalf("scalar field mismatch: got %+v want %+v", got, record)
 	}
@@ -99,7 +99,6 @@ func TestDomainRecord_RoundTrip_Defaults(t *testing.T) {
 		ForeignProfile:  ForeignProfileNone,
 		ProfileConfig:   []byte{},
 		ChainBinding:    []byte{},
-		MinExecutors:    1,
 		ProposerPolicy:  ProposerPolicySingle,
 		FinalityModel:   FinalityModelDelay,
 		Status:          DomainStatusActive,
@@ -362,7 +361,6 @@ func TestKeyPrefixes_NoCollisions(t *testing.T) {
 		"validityKeyRegistry":         validityKeyRegistryPrefix,
 		"globalPauseState":            globalPauseStateKey,
 		"domainPauseState":            domainPauseStatePrefix,
-		"escapeHatch":                 escapeHatchPrefix,
 		"domainConfig":                domainConfigPrefix,
 		"assetConfig":                 assetConfigPrefix,
 		"approvedDAModeSet":           approvedDAModeSetPrefix,
@@ -375,6 +373,9 @@ func TestKeyPrefixes_NoCollisions(t *testing.T) {
 		"releaseRateLimit":            releaseRateLimitPrefix,
 		"batchWithdrawalTotal":        batchWithdrawalTotalPrefix,
 		"inputChainHead":              inputChainHeadPrefix,
+		"settlementChallenge":         settlementChallengePrefix,
+		"peakMaxOutbox":               peakMaxOutboxPrefix,
+		"lastInputMomentum":           lastInputMomentumPrefix,
 	}
 
 	seen := make(map[byte]string, len(prefixes))
@@ -683,14 +684,14 @@ func TestPauseState_RoundTrip(t *testing.T) {
 func TestIsSubmitPaused_IsRelayPaused(t *testing.T) {
 	memDb := db.DisableNotFound(db.NewMemDB())
 
-	submitPaused, err := IsSubmitPaused(memDb, 1)
+	submitPaused, err := IsSubmitPaused(memDb, 1, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if submitPaused {
 		t.Fatal("expected SUBMIT not paused before any pause")
 	}
-	relayPaused, err := IsRelayPaused(memDb, 1)
+	relayPaused, err := IsRelayPaused(memDb, 1, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -703,10 +704,10 @@ func TestIsSubmitPaused_IsRelayPaused(t *testing.T) {
 	if err := global.SaveGlobal(memDb); err != nil {
 		t.Fatal(err)
 	}
-	if paused, err := IsSubmitPaused(memDb, 1); err != nil || !paused {
+	if paused, err := IsSubmitPaused(memDb, 1, 10); err != nil || !paused {
 		t.Fatalf("expected SUBMIT paused globally, got %v err %v", paused, err)
 	}
-	if paused, err := IsRelayPaused(memDb, 1); err != nil || paused {
+	if paused, err := IsRelayPaused(memDb, 1, 10); err != nil || paused {
 		t.Fatalf("expected RELAY unaffected by global SUBMIT pause, got %v err %v", paused, err)
 	}
 
@@ -715,35 +716,14 @@ func TestIsSubmitPaused_IsRelayPaused(t *testing.T) {
 	if err := domain.SaveDomain(memDb, 2); err != nil {
 		t.Fatal(err)
 	}
-	if paused, err := IsRelayPaused(memDb, 2); err != nil || !paused {
+	if paused, err := IsRelayPaused(memDb, 2, 10); err != nil || !paused {
 		t.Fatalf("expected RELAY paused for domain 2, got %v err %v", paused, err)
 	}
-	if paused, err := IsRelayPaused(memDb, 3); err != nil || paused {
+	if paused, err := IsRelayPaused(memDb, 3, 10); err != nil || paused {
 		t.Fatalf("expected RELAY unaffected for domain 3, got %v err %v", paused, err)
 	}
-	if paused, err := IsSubmitPaused(memDb, 3); err != nil || !paused {
+	if paused, err := IsSubmitPaused(memDb, 3, 10); err != nil || !paused {
 		t.Fatalf("expected SUBMIT still paused globally for domain 3, got %v err %v", paused, err)
-	}
-}
-
-func TestEscapeHatchRecord_RoundTrip(t *testing.T) {
-	memDb := db.DisableNotFound(db.NewMemDB())
-	domainId := uint32(3)
-
-	if _, err := GetEscapeHatchRecord(memDb, domainId); err != constants.ErrDataNonExistent {
-		t.Fatalf("expected ErrDataNonExistent, got %v", err)
-	}
-
-	record := &EscapeHatchRecord{DomainId: domainId, TriggeredAtHeight: 4242}
-	if err := record.Save(memDb); err != nil {
-		t.Fatal(err)
-	}
-	got, err := GetEscapeHatchRecord(memDb, domainId)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got.DomainId != domainId || got.TriggeredAtHeight != record.TriggeredAtHeight {
-		t.Fatalf("escape hatch record mismatch: got %+v want %+v", got, record)
 	}
 }
 
@@ -1025,56 +1005,6 @@ func TestFeeCounters_RoundTrip(t *testing.T) {
 	}
 }
 
-func TestIsRelayPausedAnywhere(t *testing.T) {
-	memDb := db.DisableNotFound(db.NewMemDB())
-	expect := func(want bool, label string) {
-		t.Helper()
-		got, err := IsRelayPausedAnywhere(memDb)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got != want {
-			t.Fatalf("%s: got %v want %v", label, got, want)
-		}
-	}
-
-	expect(false, "no records")
-
-	if err := (&PauseState{SubmitPaused: true}).SaveDomain(memDb, 3); err != nil {
-		t.Fatal(err)
-	}
-	expect(false, "domain with only SubmitPaused")
-
-	if err := (&PauseState{RelayPaused: true}).SaveDomain(memDb, 4); err != nil {
-		t.Fatal(err)
-	}
-	expect(true, "domain RELAY paused")
-
-	if err := (&PauseState{}).SaveDomain(memDb, 4); err != nil {
-		t.Fatal(err)
-	}
-	expect(false, "domain unpaused after a pause")
-
-	if err := (&PauseState{RelayPaused: true}).SaveGlobal(memDb); err != nil {
-		t.Fatal(err)
-	}
-	expect(true, "global RELAY paused")
-}
-
-func TestIsRelayPausedAnywhere_SkipsEmptyDomainValue(t *testing.T) {
-	memDb := db.DisableNotFound(db.NewMemDB())
-	if err := memDb.Put(DomainPauseStateKey(5), []byte{}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := IsRelayPausedAnywhere(memDb)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got {
-		t.Fatal("expected an empty domain pause value to be ignored")
-	}
-}
-
 func TestAssetId_CanonicalMapping(t *testing.T) {
 	id := AssetIdFromZTS(types.ZnnTokenStandard)
 	if id.String() != "0000000000000000000000000000000000000000000014e66318c6318c6318c6" {
@@ -1231,6 +1161,8 @@ func TestExportedKeyBuilders_MatchPrefixTable(t *testing.T) {
 		{"ProcessedOutboxKey", ProcessedOutboxKey(h), "0b" + hHex},
 		{"DomainRecordKey", (&DomainRecordKey{DomainId: 7}).Key(), "01" + "00000007"},
 		{"InputChainHeadKey", InputChainHeadKey(7), "23" + "00000007"},
+		{"peakMaxOutboxKey", getPeakMaxOutboxKey(7), "25" + "00000007"},
+		{"LastInputMomentumKey", LastInputMomentumKey(7), "26" + "00000007"},
 		{"ReleaseQueueEntryKey", (&ReleaseQueueEntryKey{DomainId: 7, RegistrationIndex: 9}).Key(), "08" + "00000007" + "0000000000000009"},
 		{"ChunkedInputRecordKey", record.Key(), "0a" + "00000007" + aHex + hHex},
 		{"ChunkedInputChunkKey", (&ChunkedInputChunkKey{ChunkedInputRecordKey: record, StartHeight: 11, ChunkIndex: 3}).Key(), "1c" + "00000007" + aHex + hHex + "000000000000000b" + "00000003"},
@@ -1259,7 +1191,7 @@ func TestExportedVariableNames_DecodeEntries(t *testing.T) {
 
 	t.Run("DomainRecord", func(t *testing.T) {
 		store := newDb()
-		in := &DomainRecord{DomainRecordKey: DomainRecordKey{DomainId: 7}, StfSpecHash: h, GenesisStateRoot: hashFromByte(2), RuntimeConfig: []byte{1, 2, 3}, MinExecutors: 1, Status: DomainStatusPaused, ProfileConfig: []byte{}, ChainBinding: []byte{}}
+		in := &DomainRecord{DomainRecordKey: DomainRecordKey{DomainId: 7}, StfSpecHash: h, GenesisStateRoot: hashFromByte(2), RuntimeConfig: []byte{1, 2, 3}, Status: DomainStatusPaused, ProfileConfig: []byte{}, ChainBinding: []byte{}}
 		if err := in.Save(store); err != nil {
 			t.Fatal(err)
 		}
@@ -1267,7 +1199,7 @@ func TestExportedVariableNames_DecodeEntries(t *testing.T) {
 		if err := ABISettlement.UnpackVariable(out, DomainRecordVariableName, raw(t, store, in.Key())); err != nil {
 			t.Fatal(err)
 		}
-		if out.StfSpecHash != h || out.GenesisStateRoot != hashFromByte(2) || !bytes.Equal(out.RuntimeConfig, []byte{1, 2, 3}) || out.MinExecutors != 1 || out.Status != DomainStatusPaused {
+		if out.StfSpecHash != h || out.GenesisStateRoot != hashFromByte(2) || !bytes.Equal(out.RuntimeConfig, []byte{1, 2, 3}) || out.Status != DomainStatusPaused {
 			t.Fatalf("got %+v", out)
 		}
 	})
@@ -1463,7 +1395,7 @@ func TestComputeStfSpecHash_FoldsFields(t *testing.T) {
 			DomainClass: 1, RuntimeKind: 1, GenesisStateRoot: hashFromByte(3),
 			RuntimeConfig: testRuntimeConfig().Encode(), InputSource: 1, ExecProfile: 1, ForeignProfile: 1,
 			ProfileConfig: []byte{1, 2}, ChainBinding: []byte{3, 4},
-			MinExecutors: 1, ProposerPolicy: 1, FinalityModel: 1, Status: 1,
+			ProposerPolicy: 1, FinalityModel: 1, Status: 1,
 		}
 	}
 	want := base().ComputeStfSpecHash()
@@ -1491,7 +1423,6 @@ func TestComputeStfSpecHash_FoldsFields(t *testing.T) {
 	}
 
 	unfolded := map[string]func(*DomainRecord){
-		"MinExecutors":       func(d *DomainRecord) { d.MinExecutors++ },
 		"ProposerPolicy":     func(d *DomainRecord) { d.ProposerPolicy++ },
 		"FinalityModel":      func(d *DomainRecord) { d.FinalityModel++ },
 		"Status":             func(d *DomainRecord) { d.Status++ },
@@ -1584,13 +1515,14 @@ func TestChunkedInputRecord_InputEncoding(t *testing.T) {
 		strings.Repeat("25", 32) + // target_contract
 		"0000000000000064" + // plasma_limit
 		strings.Repeat("26", 32) + // payload_hash
-		"0000000000001000") // total_size
+		"0000000000001000" + // total_size
+		strings.Repeat("27", 32)) // chunks_hash
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := record.InputEncoding(source)
-	if len(got) != 113 {
-		t.Fatalf("encoding length: got %d want 113", len(got))
+	got := record.InputEncoding(source, hashFromByte(0x27))
+	if len(got) != 145 {
+		t.Fatalf("encoding length: got %d want 145", len(got))
 	}
 	if !bytes.Equal(got, want) {
 		t.Fatalf("encoding mismatch:\n got %x\nwant %x", got, want)
@@ -1601,8 +1533,81 @@ func TestChunkedInputRecord_InputEncoding(t *testing.T) {
 	other.ChunkCount = 7
 	other.StartHeight = 99
 	other.ReceivedCount = 7
-	if !bytes.Equal(other.InputEncoding(source), want) {
+	if !bytes.Equal(other.InputEncoding(source, hashFromByte(0x27)), want) {
 		t.Fatal("encoding depends on Caller, ChunkCount, StartHeight or ReceivedCount")
+	}
+	if bytes.Equal(record.InputEncoding(source, hashFromByte(0x28)), want) {
+		t.Fatal("encoding ignores the chunks hash")
+	}
+}
+
+func TestChunkedInputRecord_ChunksHash(t *testing.T) {
+	memDb := db.DisableNotFound(db.NewMemDB())
+	key := ChunkedInputRecordKey{DomainId: 1, Caller: addressFromByte(0x27), PayloadHash: hashFromByte(0x26)}
+	record := &ChunkedInputRecord{ChunkedInputRecordKey: key, ChunkCount: 3, StartHeight: 9, ReceivedCount: 3}
+	for _, i := range []uint32{2, 0, 1} {
+		chunk := &ChunkedInputChunk{
+			ChunkedInputChunkKey: ChunkedInputChunkKey{ChunkedInputRecordKey: key, StartHeight: 9, ChunkIndex: i},
+			ChunkHash:            hashFromByte(0x40 + byte(i)),
+		}
+		if err := chunk.Save(memDb); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stray := []ChunkedInputChunkKey{
+		{ChunkedInputRecordKey: key, StartHeight: 8, ChunkIndex: 0},
+		{ChunkedInputRecordKey: ChunkedInputRecordKey{DomainId: 1, Caller: addressFromByte(0x28), PayloadHash: hashFromByte(0x26)}, StartHeight: 9, ChunkIndex: 3},
+	}
+	for _, k := range stray {
+		if err := (&ChunkedInputChunk{ChunkedInputChunkKey: k, ChunkHash: hashFromByte(0x77)}).Save(memDb); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	want := types.BytesToHashPanic(crypto.Hash(mustDecodeHex(t, strings.Repeat("40", 32)+strings.Repeat("41", 32)+strings.Repeat("42", 32))))
+	got, err := record.ChunksHash(memDb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("chunks hash: got %s want %s", got, want)
+	}
+
+	record.ChunkCount = 4
+	if _, err := record.ChunksHash(memDb); err != constants.ErrDataNonExistent {
+		t.Fatalf("missing chunk: got %v want ErrDataNonExistent", err)
+	}
+}
+
+func TestLastInputMomentum(t *testing.T) {
+	memDb := db.DisableNotFound(db.NewMemDB())
+	if _, _, err := GetLastInputMomentum(memDb, 1); err != constants.ErrDataNonExistent {
+		t.Fatalf("absent: got %v want ErrDataNonExistent", err)
+	}
+	if err := SetLastInputMomentum(memDb, 1, 8, 3); err != nil {
+		t.Fatal(err)
+	}
+	height, ordinal, err := GetLastInputMomentum(memDb, 1)
+	if err != nil || height != 8 || ordinal != 3 {
+		t.Fatalf("got (%d, %d, %v) want (8, 3, nil)", height, ordinal, err)
+	}
+	raw, err := memDb.Get(LastInputMomentumKey(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := mustDecodeHex(t, "0000000000000008"+"00000003"); !bytes.Equal(raw, want) {
+		t.Fatalf("raw value: got %x want %x", raw, want)
+	}
+	for _, size := range []int{11, 13} {
+		if err := memDb.Put(LastInputMomentumKey(1), make([]byte, size)); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := GetLastInputMomentum(memDb, 1); err == nil || err == constants.ErrDataNonExistent {
+			t.Fatalf("%d bytes: got %v want a length error", size, err)
+		}
+	}
+	if _, _, err := GetLastInputMomentum(memDb, 2); err != constants.ErrDataNonExistent {
+		t.Fatalf("domain 2: got %v want ErrDataNonExistent", err)
 	}
 }
 
@@ -1642,7 +1647,8 @@ func TestInputRecord_EncodeAndChain(t *testing.T) {
 		strings.Repeat("25", 32) + // target_contract
 		"0000000000000064" + // plasma_limit
 		strings.Repeat("26", 32) + // payload_hash
-		"0000000000001000" // total_size
+		"0000000000001000" + // total_size
+		strings.Repeat("27", 32) // chunks_hash
 	kind8Bytes, err := hex.DecodeString(kind8)
 	if err != nil {
 		t.Fatal(err)
@@ -1653,39 +1659,50 @@ func TestInputRecord_EncodeAndChain(t *testing.T) {
 	}
 
 	a := &InputRecord{
-		InputEncoding:  kind8Bytes,
-		MomentumHeight: 100,
-		MomentumTime:   1700000000,
-		MomentumHash:   hashFromByte(0x31),
-		L1Sender:       repeatedAddress(0x32),
-		UsedPlasma:     21000,
-		Fee:            big.NewInt(300),
+		InputEncoding:        kind8Bytes,
+		GlobalInputIndex:     5,
+		MomentumInputOrdinal: 2,
+		MomentumHeight:       100,
+		MomentumTime:         1700000000,
+		MomentumHash:         hashFromByte(0x31),
+		L1Sender:             repeatedAddress(0x32),
+		UsedPlasma:           21000,
+		Fee:                  big.NewInt(300),
+		RuntimeConfigHash:    hashFromByte(0x35),
 	}
 	b := &InputRecord{
-		InputEncoding:  bEncoding,
-		MomentumHeight: 101,
-		MomentumTime:   1700000010,
-		MomentumHash:   hashFromByte(0x33),
-		L1Sender:       repeatedAddress(0x34),
+		InputEncoding:        bEncoding,
+		GlobalInputIndex:     9,
+		MomentumInputOrdinal: 0,
+		MomentumHeight:       101,
+		MomentumTime:         1700000010,
+		MomentumHash:         hashFromByte(0x33),
+		L1Sender:             repeatedAddress(0x34),
+		RuntimeConfigHash:    hashFromByte(0x36),
 	}
 
-	wantA := mustDecodeHex(t, "00000071"+ // len(canonical_input_encoding) = 113
+	wantA := mustDecodeHex(t, "00000091"+ // len(canonical_input_encoding) = 145
 		kind8+
+		"0000000000000005"+ // global_input_index
+		"00000002"+ // momentum_input_ordinal
 		"0000000000000064"+ // momentum_height
 		"000000006553f100"+ // momentum_time
 		strings.Repeat("31", 32)+ // momentum_hash
 		strings.Repeat("32", 20)+ // l1_sender
 		"0000000000005208"+ // used_plasma
-		strings.Repeat("00", 30)+"012c") // fee
+		strings.Repeat("00", 30)+"012c"+ // fee
+		strings.Repeat("35", 32)) // runtime_config_hash
 	wantB := mustDecodeHex(t, "00000021"+"01"+strings.Repeat("41", 32)+
+		"0000000000000009"+"00000000"+
 		"0000000000000065"+"000000006553f10a"+
 		strings.Repeat("33", 32)+strings.Repeat("34", 20)+
-		"0000000000000000"+strings.Repeat("00", 32))
+		"0000000000000000"+strings.Repeat("00", 32)+
+		strings.Repeat("36", 32))
 
-	if got := a.Encode(); len(got) != 225 || !bytes.Equal(got, wantA) {
+	if got := a.Encode(); len(got) != 301 || !bytes.Equal(got, wantA) {
 		t.Fatalf("record A: length %d\n got %x\nwant %x", len(got), got, wantA)
 	}
-	if got := b.Encode(); len(got) != 145 || !bytes.Equal(got, wantB) {
+	if got := b.Encode(); len(got) != 189 || !bytes.Equal(got, wantB) {
 		t.Fatalf("record B: length %d\n got %x\nwant %x", len(got), got, wantB)
 	}
 
@@ -1715,4 +1732,668 @@ func repeatedAddress(b byte) types.Address {
 		a[i] = b
 	}
 	return a
+}
+
+func TestPauseState_InForceAndEndHeight(t *testing.T) {
+	max := constants.MaxPauseDuration
+	p := &PauseState{SubmitPaused: true, SubmitHeight: 100}
+	if !p.InForce(PauseScopeSubmit, 100) || !p.InForce(PauseScopeSubmit, 100+max-1) {
+		t.Fatal("expected the pause in force from its set height to set + MaxPauseDuration - 1")
+	}
+	if p.InForce(PauseScopeSubmit, 100+max) {
+		t.Fatal("expected the pause to lapse at set + MaxPauseDuration")
+	}
+	if p.InForce(PauseScopeRelay, 100) {
+		t.Fatal("expected the relay scope independent of the submit scope")
+	}
+	if got := p.EndHeight(PauseScopeSubmit); got != 100+max {
+		t.Fatalf("EndHeight while set: got %d want %d", got, 100+max)
+	}
+	if got := p.EndHeight(PauseScopeRelay); got != 0 {
+		t.Fatalf("EndHeight of a never-set scope: got %d want 0", got)
+	}
+
+	lifted := &PauseState{RelayHeight: 150}
+	if lifted.InForce(PauseScopeRelay, 150) {
+		t.Fatal("expected a lifted pause not in force")
+	}
+	if got := lifted.EndHeight(PauseScopeRelay); got != 150 {
+		t.Fatalf("EndHeight once lifted: got %d want 150", got)
+	}
+}
+
+func TestPauseState_RoundTripHeights(t *testing.T) {
+	memDb := db.DisableNotFound(db.NewMemDB())
+	in := &PauseState{SubmitPaused: true, RelayPaused: false, SubmitHeight: 11, RelayHeight: 22}
+	if err := in.SaveDomain(memDb, 4); err != nil {
+		t.Fatal(err)
+	}
+	got, err := GetDomainPauseState(memDb, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *got != *in {
+		t.Fatalf("got %+v want %+v", got, in)
+	}
+	if err := in.SaveGlobal(memDb); err != nil {
+		t.Fatal(err)
+	}
+	gotGlobal, err := GetGlobalPauseState(memDb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *gotGlobal != *in {
+		t.Fatalf("got %+v want %+v", gotGlobal, in)
+	}
+}
+
+func TestIsPaused_LapseWithoutCall(t *testing.T) {
+	memDb := db.DisableNotFound(db.NewMemDB())
+	max := constants.MaxPauseDuration
+	if err := (&PauseState{SubmitPaused: true, SubmitHeight: 5}).SaveDomain(memDb, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&PauseState{RelayPaused: true, RelayHeight: 5}).SaveGlobal(memDb); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		height                     uint64
+		submit, relay, relayGlobal bool
+	}{
+		{5 + max - 1, true, true, true},
+		{5 + max, false, false, false},
+	} {
+		if got, err := IsSubmitPaused(memDb, 1, tc.height); err != nil || got != tc.submit {
+			t.Fatalf("IsSubmitPaused at %d: got %v err %v", tc.height, got, err)
+		}
+		if got, err := IsRelayPaused(memDb, 1, tc.height); err != nil || got != tc.relay {
+			t.Fatalf("IsRelayPaused at %d: got %v err %v", tc.height, got, err)
+		}
+		if got, err := IsRelayPausedGlobally(memDb, tc.height); err != nil || got != tc.relayGlobal {
+			t.Fatalf("IsRelayPausedGlobally at %d: got %v err %v", tc.height, got, err)
+		}
+	}
+	if got, err := IsRelayPausedGlobally(memDb, 5); err != nil || !got {
+		t.Fatalf("expected the global relay pause in force, got %v err %v", got, err)
+	}
+	// a domain relay pause never counts as global
+	if err := (&PauseState{}).SaveGlobal(memDb); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&PauseState{RelayPaused: true, RelayHeight: 5}).SaveDomain(memDb, 1); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := IsRelayPausedGlobally(memDb, 6); err != nil || got {
+		t.Fatalf("expected a domain relay pause not to count as global, got %v err %v", got, err)
+	}
+}
+
+func TestBacklogSince(t *testing.T) {
+	max := constants.MaxPauseDuration
+	record := &DomainRecord{BacklogSinceHeight: 10}
+	none := &PauseState{}
+
+	if got := BacklogSince(&DomainRecord{}, &PauseState{SubmitHeight: 3}, none, 1000); got != 0 {
+		t.Fatalf("no backlog: got %d want 0", got)
+	}
+	if got := BacklogSince(record, none, none, 1000); got != 10 {
+		t.Fatalf("no pause: got %d want 10", got)
+	}
+
+	inForce := &PauseState{SubmitPaused: true, SubmitHeight: 20}
+	if got := BacklogSince(record, inForce, none, 20+max-1); got != 10 {
+		t.Fatalf("pause in force is ignored: got %d want 10", got)
+	}
+	if got := BacklogSince(record, inForce, none, 20+max); got != 20+max {
+		t.Fatalf("lapsed global pause: got %d want %d", got, 20+max)
+	}
+	lifted := &PauseState{SubmitHeight: 30}
+	if got := BacklogSince(record, none, lifted, 30); got != 30 {
+		t.Fatalf("lifted domain pause: got %d want 30", got)
+	}
+	if got := BacklogSince(record, lifted, inForce, 20+max); got != 20+max {
+		t.Fatalf("latest end height wins: got %d want %d", got, 20+max)
+	}
+	relayOnly := &PauseState{RelayHeight: 40}
+	if got := BacklogSince(record, relayOnly, relayOnly, 1000); got != 10 {
+		t.Fatalf("relay scope is ignored: got %d want 10", got)
+	}
+	late := &DomainRecord{BacklogSinceHeight: 500}
+	if got := BacklogSince(late, lifted, none, 1000); got != 500 {
+		t.Fatalf("a backlog that starts after the pause ended keeps its height: got %d want 500", got)
+	}
+}
+
+func TestSettlementChallenge_RoundTripAndWindow(t *testing.T) {
+	memDb := db.DisableNotFound(db.NewMemDB())
+	if _, err := GetSettlementChallenge(memDb, "SetDomainConfig/1"); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected ErrDataNonExistent, got %v", err)
+	}
+	in := &SettlementChallenge{Scope: "SetDomainConfig/1", ParamsHash: hashFromByte(7), StartHeight: 100, Delay: 30}
+	other := &SettlementChallenge{Scope: "SetDomainConfig/2", ParamsHash: hashFromByte(8), StartHeight: 5, Delay: 6}
+	for _, c := range []*SettlementChallenge{in, other} {
+		if err := c.Save(memDb); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := GetSettlementChallenge(memDb, in.Scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *got != *in {
+		t.Fatalf("got %+v want %+v", got, in)
+	}
+	all, err := GetSettlementChallenges(memDb)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("expected two challenges, got %d err %v", len(all), err)
+	}
+
+	timing := ComputeChallengeTiming(got, &PauseState{}, nil, 0)
+	if timing.DueHeight != 130 {
+		t.Fatalf("DueHeight: got %d want 130", timing.DueHeight)
+	}
+	if want := 130 + constants.ChallengeValidityWindow + 1; timing.ExpiresAtHeight != want {
+		t.Fatalf("ExpiresAtHeight: got %d want %d", timing.ExpiresAtHeight, want)
+	}
+	if !timing.IsPending(timing.ExpiresAtHeight-1) || timing.IsPending(timing.ExpiresAtHeight) {
+		t.Fatal("expected the challenge pending below ExpiresAtHeight only")
+	}
+
+	if err := in.Delete(memDb); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GetSettlementChallenge(memDb, in.Scope); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected ErrDataNonExistent after delete, got %v", err)
+	}
+	if all, err := GetSettlementChallenges(memDb); err != nil || len(all) != 1 || all[0].Scope != other.Scope {
+		t.Fatalf("expected only the other challenge, got %v err %v", all, err)
+	}
+}
+
+func TestSettlementABI_NoRemovedEntries(t *testing.T) {
+	removed := func(name string) bool {
+		name = strings.ToLower(name)
+		return strings.Contains(name, "escapehatch") || strings.Contains(name, "minexecutors")
+	}
+	for name, method := range ABISettlement.Methods {
+		if removed(name) {
+			t.Fatalf("method %s must not exist", name)
+		}
+		for _, in := range method.Inputs {
+			if removed(in.Name) {
+				t.Fatalf("method %s must not take %s", name, in.Name)
+			}
+		}
+	}
+	for name, variable := range ABISettlement.Variables {
+		if removed(name) {
+			t.Fatalf("variable %s must not exist", name)
+		}
+		for _, in := range variable.Inputs {
+			if removed(in.Name) {
+				t.Fatalf("variable %s must not hold %s", name, in.Name)
+			}
+		}
+	}
+}
+
+func TestComputeChallengeTiming(t *testing.T) {
+	saved := constants.MaxPauseDuration
+	constants.MaxPauseDuration = 30
+	t.Cleanup(func() { constants.MaxPauseDuration = saved })
+	W := constants.ChallengeValidityWindow
+	c := &SettlementChallenge{Scope: "SetDomainConfig/1", StartHeight: 100, Delay: 10}
+
+	cases := []struct {
+		name   string
+		global PauseState
+		domain *PauseState
+		height uint64
+		due    uint64
+		paused bool
+	}{
+		{"no pause", PauseState{}, &PauseState{}, 100, 110, false},
+		{"submit pause in force", PauseState{}, &PauseState{SubmitPaused: true, SubmitHeight: 102}, 110, 142, true},
+		{"submit pause lapsed", PauseState{}, &PauseState{SubmitPaused: true, SubmitHeight: 102}, 132, 142, false},
+		{"submit pause lifted", PauseState{}, &PauseState{SubmitHeight: 106}, 106, 116, false},
+		{"relay pause", PauseState{}, &PauseState{RelayPaused: true, RelayHeight: 102}, 110, 142, true},
+		{"global pause", PauseState{SubmitPaused: true, SubmitHeight: 102}, &PauseState{}, 110, 142, true},
+		{"latest end wins", PauseState{SubmitPaused: true, SubmitHeight: 107}, &PauseState{SubmitPaused: true, SubmitHeight: 102}, 110, 147, true},
+		{"later end on the domain record wins", PauseState{SubmitPaused: true, SubmitHeight: 90}, &PauseState{RelayPaused: true, RelayHeight: 105}, 110, 145, true},
+		{"pause ended at the start", PauseState{}, &PauseState{SubmitHeight: 100}, 100, 110, false},
+		{"pause ended before the start", PauseState{}, &PauseState{SubmitHeight: 90}, 100, 110, false},
+		{"no domain record", PauseState{}, nil, 110, 110, false},
+	}
+	for _, tc := range cases {
+		got := ComputeChallengeTiming(c, &tc.global, tc.domain, tc.height)
+		if got.DueHeight != tc.due || got.Paused != tc.paused || got.ExpiresAtHeight != tc.due+W+1 {
+			t.Errorf("%s: got %+v want due %d paused %v", tc.name, got, tc.due, tc.paused)
+		}
+	}
+
+	network := &SettlementChallenge{Scope: "SetPeripheryConfig", StartHeight: 100, Delay: 10}
+	if got := ComputeChallengeTiming(network, &PauseState{}, nil, 110); got.DueHeight != 110 {
+		t.Errorf("network-wide: got %+v", got)
+	}
+	if id, ok := ChallengeDomainId("SetAssetConfig/7/abc"); !ok || id != 7 {
+		t.Errorf("asset scope: got %d %v", id, ok)
+	}
+	if _, ok := ChallengeDomainId("SetPeripheryConfig"); ok {
+		t.Error("network scope must have no domain")
+	}
+}
+
+func TestPeakMaxOutboxPerExecution(t *testing.T) {
+	store := db.DisableNotFound(db.NewMemDB())
+	if _, err := GetPeakMaxOutboxPerExecution(store, 1); err != constants.ErrDataNonExistent {
+		t.Fatalf("unset peak: got %v want ErrDataNonExistent", err)
+	}
+	for _, c := range []struct{ raise, want uint16 }{{8, 8}, {5, 8}, {8, 8}, {40, 40}, {0, 40}} {
+		if err := RaisePeakMaxOutboxPerExecution(store, 1, c.raise); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := GetPeakMaxOutboxPerExecution(store, 1); err != nil || got != c.want {
+			t.Fatalf("after raising to %d: got %d, %v want %d", c.raise, got, err, c.want)
+		}
+	}
+	if _, err := GetPeakMaxOutboxPerExecution(store, 2); err != constants.ErrDataNonExistent {
+		t.Fatalf("other domain: got %v want ErrDataNonExistent", err)
+	}
+	raw, err := store.Get(getPeakMaxOutboxKey(1))
+	if err != nil || hex.EncodeToString(raw) != "0028" {
+		t.Fatalf("stored bytes %x, %v want 0028", raw, err)
+	}
+	for _, bad := range [][]byte{{1}, {0, 0, 1}} {
+		if err := store.Put(getPeakMaxOutboxKey(3), bad); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := GetPeakMaxOutboxPerExecution(store, 3); err == nil || err == constants.ErrDataNonExistent {
+			t.Fatalf("%d stored bytes: got %v want a length error", len(bad), err)
+		}
+	}
+}
+
+func TestCheckU256(t *testing.T) {
+	limit := new(big.Int).Lsh(big.NewInt(1), 256)
+	max := new(big.Int).Sub(limit, big.NewInt(1))
+	for _, c := range []struct {
+		name   string
+		values []*big.Int
+		ok     bool
+	}{
+		{"none", nil, true},
+		{"zero", []*big.Int{big.NewInt(0)}, true},
+		{"2^256 - 1", []*big.Int{max}, true},
+		{"2^256", []*big.Int{limit}, false},
+		{"negative", []*big.Int{big.NewInt(-1)}, false},
+		{"nil", []*big.Int{nil}, false},
+		{"valid then wide", []*big.Int{big.NewInt(1), limit}, false},
+	} {
+		err := checkU256(c.values...)
+		if c.ok && err != nil || !c.ok && err != constants.ErrSettlementValueOutOfRange {
+			t.Errorf("%s: got %v", c.name, err)
+		}
+	}
+}
+
+// snapshotOf lists every stored key and value of store.
+func snapshotOf(t *testing.T, store db.DB) string {
+	t.Helper()
+	iterator := store.NewIterator(nil)
+	defer iterator.Release()
+	var out strings.Builder
+	for iterator.Next() {
+		out.WriteString(hex.EncodeToString(iterator.Key()) + "=" + hex.EncodeToString(iterator.Value()) + "\n")
+	}
+	if iterator.Error() != nil {
+		t.Fatal(iterator.Error())
+	}
+	return out.String()
+}
+
+func TestSave_BigIntegersStayBelow2To256(t *testing.T) {
+	limit := new(big.Int).Lsh(big.NewInt(1), 256)
+	max := new(big.Int).Sub(limit, big.NewInt(1))
+	h := hashFromByte(0x11)
+	a := addressFromByte(0x22)
+
+	for _, c := range []struct {
+		name string
+		save func(store db.DB, v *big.Int) error
+		read func(store db.DB) error
+		// nilSaves is true for a Save that turns a nil value into zero.
+		nilSaves bool
+	}{
+		{"ConservationCounters",
+			func(s db.DB, v *big.Int) error {
+				return (&ConservationCounters{DomainId: 1, AssetId: h, TotalDeposited: v, PendingWithdrawalReserve: big.NewInt(1), TotalReleased: big.NewInt(1)}).Save(s)
+			},
+			func(s db.DB) error { _, err := GetConservationCounters(s, 1, h); return err }, false},
+		{"CumulativeDepositTotal",
+			func(s db.DB, v *big.Int) error {
+				return (&CumulativeDepositTotal{DomainId: 1, AssetId: h, CumulativeDeposited: big.NewInt(1), CumulativeCredited: v}).Save(s)
+			},
+			func(s db.DB) error { _, err := GetCumulativeDepositTotal(s, 1, h); return err }, false},
+		{"ReleaseQueueEntry",
+			func(s db.DB, v *big.Int) error {
+				return (&ReleaseQueueEntry{ReleaseQueueEntryKey: ReleaseQueueEntryKey{DomainId: 1, RegistrationIndex: 2}, Recipient: a, AssetId: h, Amount: v, OutboxId: h}).Save(s)
+			},
+			func(s db.DB) error { _, err := GetReleaseQueueEntry(s, 1, 2); return err }, false},
+		{"BatchWithdrawalTotal",
+			func(s db.DB, v *big.Int) error {
+				return (&BatchWithdrawalTotal{DomainId: 1, BatchId: 2, AssetId: h, ContractAmount: big.NewInt(1), RefundAmount: v}).Save(s)
+			},
+			func(s db.DB) error { _, err := GetBatchWithdrawalTotal(s, 1, 2, h); return err }, false},
+		{"PeripheryConfig",
+			func(s db.DB, v *big.Int) error {
+				return (&PeripheryConfig{ZnnPerByteOfPayload: big.NewInt(1), ZnnPerByteOfState: v, FallbackDelay: 60}).Save(s)
+			},
+			func(s db.DB) error { _, err := GetPeripheryConfig(s); return err }, false},
+		{"PendingFee",
+			func(s db.DB, v *big.Int) error {
+				return (&PendingFee{Epoch: 3, PillarName: "pillar", Amount: v}).Save(s)
+			},
+			func(s db.DB) error { _, err := GetPendingFee(s, 3, "pillar"); return err }, false},
+		{"FeeCounters",
+			func(s db.DB, v *big.Int) error {
+				one := big.NewInt(1)
+				return (&FeeCounters{TotalFeesCollected: one, TotalFeesBurned: one, TotalFeesCredited: one, TotalRewardsCollected: one, TotalFeesAccrued: v}).Save(s)
+			},
+			func(s db.DB) error { _, err := GetFeeCounters(s); return err }, false},
+		{"AssetConfig",
+			func(s db.DB, v *big.Int) error {
+				return (&AssetConfig{DomainId: 1, AssetId: h, MaxBatchWithdrawal: v}).Save(s)
+			},
+			func(s db.DB) error { _, err := GetAssetConfig(s, 1, h); return err }, false},
+		{"AssetRegistryEntry",
+			func(s db.DB, v *big.Int) error {
+				one := big.NewInt(1)
+				return (&AssetRegistryEntry{DomainId: 1, AssetId: h, ProvenForeignLocks: one, MintedSupply: one, BurnedSupply: one, AuthorizedForeignRelease: v}).Save(s)
+			},
+			func(s db.DB) error { _, err := GetAssetRegistryEntry(s, 1, h); return err }, false},
+		{"BatchEntry",
+			func(s db.DB, v *big.Int) error {
+				return (&BatchEntry{BatchEntryKey: BatchEntryKey{DomainId: 1, BatchId: 2}, FeeTotal: v}).Save(s)
+			},
+			func(s db.DB) error { _, err := GetBatchEntry(s, 1, 2); return err }, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			store := db.DisableNotFound(db.NewMemDB())
+			if err := c.save(store, big.NewInt(5)); err != nil {
+				t.Fatal(err)
+			}
+			before := snapshotOf(t, store)
+			if err := c.save(store, limit); err != constants.ErrSettlementValueOutOfRange {
+				t.Fatalf("2^256: got %v", err)
+			}
+			if !c.nilSaves {
+				if err := c.save(store, nil); err != constants.ErrSettlementValueOutOfRange {
+					t.Fatalf("nil: got %v", err)
+				}
+			}
+			if snapshotOf(t, store) != before {
+				t.Fatal("a rejected save changed storage")
+			}
+			if err := c.read(store); err != nil {
+				t.Fatalf("earlier value unreadable: %v", err)
+			}
+			if err := c.save(store, max); err != nil {
+				t.Fatalf("2^256 - 1: %v", err)
+			}
+			if err := c.read(store); err != nil {
+				t.Fatalf("2^256 - 1 unreadable: %v", err)
+			}
+		})
+	}
+}
+
+// wordAt returns the 32-byte word i of data.
+func wordAt(data []byte, i int) []byte { return data[i*32 : (i+1)*32] }
+
+// paddingIndex returns the index of the first padding byte after the
+// dynamic value whose offset sits in word i of data.
+func paddingIndex(data []byte, i int) int {
+	offset := int(binary.BigEndian.Uint64(wordAt(data, i)[24:]))
+	length := int(binary.BigEndian.Uint64(data[offset+24 : offset+32]))
+	return offset + 32 + length
+}
+
+func TestUnpackVariable_RejectsNonCanonicalValues(t *testing.T) {
+	h := hashFromByte(0x11)
+	a := addressFromByte(0x22)
+	type mutation struct {
+		name string
+		edit func(data []byte) []byte
+	}
+	trailing := mutation{"trailing byte", func(d []byte) []byte { return append(d, 0) }}
+	highByte := func(word int) mutation {
+		return mutation{"non-zero high byte of word " + string(rune('0'+word)), func(d []byte) []byte { d[word*32] = 1; return d }}
+	}
+	padding := func(word int) mutation {
+		return mutation{"non-zero padding of word " + string(rune('0'+word)), func(d []byte) []byte { d[paddingIndex(d, word)] = 1; return d }}
+	}
+	offset := func(word int) mutation {
+		return mutation{"shifted offset of word " + string(rune('0'+word)), func(d []byte) []byte {
+			// Move the dynamic section 32 bytes further and point at it.
+			start := int(binary.BigEndian.Uint64(wordAt(d, word)[24:]))
+			out := append(append(append([]byte{}, d[:start]...), make([]byte, 32)...), d[start:]...)
+			binary.BigEndian.PutUint64(wordAt(out, word)[24:], uint64(start+32))
+			return out
+		}}
+	}
+
+	for _, c := range []struct {
+		name      string
+		save      func(store db.DB) error
+		key       []byte
+		read      func(store db.DB) error
+		mutations []mutation
+	}{
+		{"DomainRecord",
+			func(s db.DB) error {
+				return (&DomainRecord{DomainRecordKey: DomainRecordKey{DomainId: 1}, StfSpecHash: h, GenesisStateRoot: h, RuntimeConfig: []byte{1, 2, 3}, ProfileConfig: []byte{}, ChainBinding: []byte{}, BacklogSinceHeight: 4}).Save(s)
+			},
+			(&DomainRecordKey{DomainId: 1}).Key(),
+			func(s db.DB) error { _, err := GetDomainRecord(s, 1); return err },
+			[]mutation{trailing, highByte(0), highByte(13), padding(4), offset(4)}},
+		{"PauseState",
+			func(s db.DB) error {
+				return (&PauseState{SubmitPaused: true, SubmitHeight: 5}).SaveGlobal(s)
+			},
+			GlobalPauseStateKey(),
+			func(s db.DB) error { _, err := GetGlobalPauseState(s); return err },
+			[]mutation{trailing, highByte(2)}},
+		{"ConservationCounters",
+			func(s db.DB) error {
+				return (&ConservationCounters{DomainId: 1, AssetId: h, TotalDeposited: big.NewInt(3), PendingWithdrawalReserve: big.NewInt(1), TotalReleased: big.NewInt(1)}).Save(s)
+			},
+			getConservationCountersKey(1, h),
+			func(s db.DB) error { _, err := GetConservationCounters(s, 1, h); return err },
+			[]mutation{trailing}},
+		{"SettlementChallenge",
+			func(s db.DB) error {
+				return (&SettlementChallenge{Scope: "scope", ParamsHash: h, StartHeight: 9, Delay: 3}).Save(s)
+			},
+			settlementChallengeKey("scope"),
+			func(s db.DB) error { _, err := GetSettlementChallenge(s, "scope"); return err },
+			[]mutation{trailing, highByte(2), highByte(3), padding(0), offset(0)}},
+		{"ChunkedInputRecord",
+			func(s db.DB) error {
+				return (&ChunkedInputRecord{ChunkedInputRecordKey: ChunkedInputRecordKey{DomainId: 1, Caller: a, PayloadHash: h}, TargetContract: h, PlasmaLimit: 1, TotalSize: 2, ChunkCount: 3, StartHeight: 4, ReceivedCount: 5}).Save(s)
+			},
+			(&ChunkedInputRecordKey{DomainId: 1, Caller: a, PayloadHash: h}).Key(),
+			func(s db.DB) error { _, err := GetChunkedInputRecord(s, 1, a, h); return err },
+			[]mutation{trailing, highByte(1), highByte(3), highByte(5)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			store := db.DisableNotFound(db.NewMemDB())
+			if err := c.save(store); err != nil {
+				t.Fatal(err)
+			}
+			valid, err := store.Get(c.key)
+			if err != nil || len(valid) == 0 {
+				t.Fatalf("stored value: %x, %v", valid, err)
+			}
+			if err := c.read(store); err != nil {
+				t.Fatalf("valid value: %v", err)
+			}
+			for _, m := range c.mutations {
+				altered := m.edit(append([]byte{}, valid...))
+				if err := store.Put(c.key, altered); err != nil {
+					t.Fatal(err)
+				}
+				if err := c.read(store); err == nil {
+					t.Errorf("%s: read succeeded", m.name)
+				}
+			}
+		})
+	}
+}
+
+func TestKeyDecoders_RejectShortKeys(t *testing.T) {
+	h := hashFromByte(0x11)
+	a := addressFromByte(0x22)
+	store := db.DisableNotFound(db.NewMemDB())
+	if err := (&DomainRecord{DomainRecordKey: DomainRecordKey{DomainId: 1}, StfSpecHash: h, GenesisStateRoot: h, RuntimeConfig: []byte{}, ProfileConfig: []byte{}, ChainBinding: []byte{}}).Save(store); err != nil {
+		t.Fatal(err)
+	}
+	record, err := store.Get((&DomainRecordKey{DomainId: 1}).Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&BatchEntry{BatchEntryKey: BatchEntryKey{DomainId: 1, BatchId: 2}}).Save(store); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := store.Get((&BatchEntryKey{DomainId: 1, BatchId: 2}).Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunked := &ChunkedInputRecord{ChunkedInputRecordKey: ChunkedInputRecordKey{DomainId: 1, Caller: a, PayloadHash: h}, TargetContract: h}
+	if err := chunked.Save(store); err != nil {
+		t.Fatal(err)
+	}
+	chunkedData, err := store.Get(chunked.Key())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&PendingFee{Epoch: 1, PillarName: "p", Amount: big.NewInt(1)}).Save(store); err != nil {
+		t.Fatal(err)
+	}
+	fee, err := store.Get(getPendingFeeKey(1, "p"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := (&FeeEpoch{Epoch: 1, FinalityHeight: 2}).Save(store); err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := store.Get(getFeeEpochKey(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, c := range []struct {
+		name string
+		err  func() error
+	}{
+		{"domain record", func() error {
+			_, err := parseDomainRecord((&DomainRecordKey{DomainId: 1}).Key()[:4], record)
+			return err
+		}},
+		{"batch entry", func() error {
+			_, err := parseBatchEntry((&BatchEntryKey{DomainId: 1, BatchId: 2}).Key()[:12], batch)
+			return err
+		}},
+		{"chunked-input record", func() error { _, err := parseChunkedInputRecord(chunked.Key()[:56], chunkedData); return err }},
+		{"pending fee", func() error { _, err := parsePendingFee(getPendingFeeKey(1, "p")[:40], fee); return err }},
+		{"fee epoch", func() error { _, err := parseFeeEpoch(getFeeEpochKey(1)[:8], epoch); return err }},
+		{"domain pause state", func() error {
+			short := db.DisableNotFound(db.NewMemDB())
+			if err := (&PauseState{}).SaveDomain(short, 1); err != nil {
+				t.Fatal(err)
+			}
+			data, err := short.Get(DomainPauseStateKey(1))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := short.Put(DomainPauseStateKey(1)[:4], data); err != nil {
+				t.Fatal(err)
+			}
+			if err := short.Delete(DomainPauseStateKey(1)); err != nil {
+				t.Fatal(err)
+			}
+			_, err = GetDomainPauseStates(short)
+			return err
+		}},
+	} {
+		if err := c.err(); err == nil {
+			t.Errorf("%s: a short key was accepted", c.name)
+		}
+	}
+	if _, err := parseDomainRecord((&DomainRecordKey{DomainId: 1}).Key(), record); err != nil {
+		t.Fatalf("a full key: %v", err)
+	}
+}
+
+func TestGetRotationChangedHeight_StrictLength(t *testing.T) {
+	store := db.DisableNotFound(db.NewMemDB())
+	if height, err := GetRotationChangedHeight(store); err != nil || height != 0 {
+		t.Fatalf("unset: %d, %v", height, err)
+	}
+	if err := SetRotationChangedHeight(store, 77); err != nil {
+		t.Fatal(err)
+	}
+	if height, err := GetRotationChangedHeight(store); err != nil || height != 77 {
+		t.Fatalf("set: %d, %v", height, err)
+	}
+	if err := store.Put(rotationChangedHeightKey, make([]byte, 7)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := GetRotationChangedHeight(store); err == nil {
+		t.Fatal("a 7-byte value was accepted")
+	}
+}
+
+func TestGetChunkedInputRecordsByCallerPage(t *testing.T) {
+	a := addressFromByte(0x22)
+	other := addressFromByte(0x23)
+	store := db.DisableNotFound(db.NewMemDB())
+	for i := byte(1); i <= 3; i++ {
+		for _, caller := range []types.Address{a, other} {
+			record := &ChunkedInputRecord{ChunkedInputRecordKey: ChunkedInputRecordKey{DomainId: 1, Caller: caller, PayloadHash: hashFromByte(i)}, TargetContract: hashFromByte(9), ChunkCount: uint32(i)}
+			if err := record.Save(store); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	page := func(first, limit uint64) ([]*ChunkedInputRecord, uint64, error) {
+		return GetChunkedInputRecordsByCallerPage(store, 1, a, first, limit)
+	}
+	list, count, err := page(0, 2)
+	if err != nil || count != 3 || len(list) != 2 || list[0].PayloadHash != hashFromByte(1) || list[1].PayloadHash != hashFromByte(2) {
+		t.Fatalf("page (0, 2): %v, %d, %v", list, count, err)
+	}
+	list, count, err = page(2, 5)
+	if err != nil || count != 3 || len(list) != 1 || list[0].PayloadHash != hashFromByte(3) {
+		t.Fatalf("page (2, 5): %v, %d, %v", list, count, err)
+	}
+	list, count, err = page(3, 2)
+	if err != nil || count != 3 || len(list) != 0 {
+		t.Fatalf("page past the end: %v, %d, %v", list, count, err)
+	}
+	list, count, err = page(0, 0)
+	if err != nil || count != 3 || len(list) != 0 {
+		t.Fatalf("page of no records: %v, %d, %v", list, count, err)
+	}
+
+	garbage := &ChunkedInputRecordKey{DomainId: 1, Caller: a, PayloadHash: hashFromByte(3)}
+	if err := store.Put(garbage.Key(), []byte{1, 2, 3}); err != nil {
+		t.Fatal(err)
+	}
+	list, count, err = page(0, 2)
+	if err != nil || count != 3 || len(list) != 2 {
+		t.Fatalf("a corrupt value outside the page: %v, %d, %v", list, count, err)
+	}
+	if _, _, err = page(2, 1); err == nil {
+		t.Fatal("a corrupt value inside the page decoded")
+	}
 }

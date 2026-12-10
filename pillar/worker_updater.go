@@ -33,33 +33,50 @@ func (w *worker) updateContracts(momentumStore store.Momentum) error {
 		}
 	}
 	for _, address := range types.EmbeddedWUpdate {
-		if address == types.SettlementContract {
-			active, err := momentumStore.IsSporkActive(types.OffchainExecutionSpork)
-			if err != nil {
-				return err
-			}
-			if !active {
-				continue
-			}
+		if err := w.updateContract(momentumStore, pricing, address); err != nil {
+			w.log.Error("failed to update embedded-contract", "contract-address", address, "reason", err)
 		}
-		if err := canPerformEmbeddedUpdate(momentumStore, w.chain, address); err == nil {
-			if pricing != nil && w.unconfirmedUpdate(address) != nil {
-				continue
-			}
-			w.log.Info("producing block to update embedded-contract", "contract-address", address)
-			template := newUpdateTemplate(w.coinbase.Address, address)
-			if pricing != nil {
-				if err := w.priceUpdate(momentumStore, pricing.fusionPrice, template, nil); err != nil {
-					return err
-				}
-			}
-			if err := w.produceUpdate(template); err != nil {
-				return err
-			}
-		} else if err == constants.ErrUpdateTooRecent || err == constants.ErrContractMethodNotFound {
-		} else {
+	}
+	return nil
+}
+
+// updateContract produces an Update block for address when its update
+// is due. It returns nil when the contract is skipped or not due.
+func (w *worker) updateContract(momentumStore store.Momentum, pricing *updatePricing, address types.Address) error {
+	if address == types.SettlementContract {
+		offchain, err := momentumStore.IsSporkActive(types.OffchainExecutionSpork)
+		if err != nil {
 			return err
 		}
+		stateRoot, err := momentumStore.IsSporkActive(types.StateRootSpork)
+		if err != nil {
+			return err
+		}
+		refund, err := momentumStore.IsSporkActive(types.EmbeddedRefundSpork)
+		if err != nil {
+			return err
+		}
+		if !offchain || !stateRoot || !refund {
+			return nil
+		}
+	}
+	if err := canPerformEmbeddedUpdate(momentumStore, w.chain, address); err == nil {
+		if pricing != nil && w.unconfirmedUpdate(address) != nil {
+			return nil
+		}
+		w.log.Info("producing block to update embedded-contract", "contract-address", address)
+		template := newUpdateTemplate(w.coinbase.Address, address)
+		if pricing != nil {
+			if err := w.priceUpdate(momentumStore, pricing.fusionPrice, template, nil); err != nil {
+				return err
+			}
+		}
+		if err := w.produceUpdate(template); err != nil {
+			return err
+		}
+	} else if err == constants.ErrUpdateTooRecent || err == constants.ErrContractMethodNotFound {
+	} else {
+		return err
 	}
 	return nil
 }

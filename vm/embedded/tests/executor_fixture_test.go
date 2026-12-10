@@ -37,13 +37,12 @@ type executorFixture struct {
 }
 
 type executorFixtureAssign struct {
-	PreStateRootEmptyHeight      uint64                       `json:"preStateRootEmptyHeight"`
-	PreStateRootSettlementHeight uint64                       `json:"preStateRootSettlementHeight"`
-	SendHeight                   uint64                       `json:"sendHeight"`
-	ReceiveHeight                uint64                       `json:"receiveHeight"`
-	EmptyHeight                  uint64                       `json:"emptyHeight"`
-	RejectedSendHash             types.Hash                   `json:"rejectedSendHash"`
-	Entries                      []executorFixtureAssignEntry `json:"entries"`
+	PreStateRootEmptyHeight uint64                       `json:"preStateRootEmptyHeight"`
+	SendHeight              uint64                       `json:"sendHeight"`
+	ReceiveHeight           uint64                       `json:"receiveHeight"`
+	EmptyHeight             uint64                       `json:"emptyHeight"`
+	RejectedSendHash        types.Hash                   `json:"rejectedSendHash"`
+	Entries                 []executorFixtureAssignEntry `json:"entries"`
 }
 
 type executorFixtureAssignEntry struct {
@@ -94,7 +93,9 @@ func TestSettlement_ExecutorReadPathFixture(t *testing.T) {
 	z := mock.NewMockZenon(t)
 	t.Cleanup(z.StopPanic)
 	saveSporkState(t)
+	activateStateRoot(t, z)
 	activateSporkByName(t, z, "spork-offchain-execution", types.OffchainExecutionSpork)
+	activateEmbeddedRefundSpork(t, z)
 	advanceMomentums(t, z, 10)
 	saveBridgeConstants(t)
 
@@ -102,16 +103,15 @@ func TestSettlement_ExecutorReadPathFixture(t *testing.T) {
 	types.NetworkAdmin = g.User5.Address
 	t.Cleanup(func() { types.NetworkAdmin = savedAdmin })
 
+	saveSettlementConstants(t)
 	constants.MinSoftDelay = 10
 	constants.MinAdministratorDelay = 10
 	savedMin := constants.WithdrawalDelayMin
 	constants.WithdrawalDelayMin = 10
+	constants.MinRuntimeUpgradeDelay = 10
 	t.Cleanup(func() { constants.WithdrawalDelayMin = savedMin })
 
-	// The domain registers between the two spork activations, so a momentum below
-	// version 3 holds a Settlement account block.
 	registerDomains(t, z, 1)
-	activateStateRoot(t, z)
 	advanceMomentums(t, z, 10)
 	logs := z.SaveLogs(common.EmbeddedLogger)
 	t.Cleanup(func() { logs.Equals(t, ``) })
@@ -153,7 +153,7 @@ func TestSettlement_ExecutorReadPathFixture(t *testing.T) {
 	settlementCall(t, z, depositStep(g.User3.Address, types.ZnnTokenStandard, 2, 1, target, 5000), nil)
 
 	settlementCall(t, z, pauseStep(g.User5.Address, 1, false, definition.PauseScopeRelay, true), nil)
-	settlementCall(t, z, pauseStep(g.User5.Address, 0, true, definition.PauseScopeSubmit, true), nil)
+	settlementCall(t, z, pauseStep(g.User5.Address, 0, true, definition.PauseScopeRelay, true), nil)
 
 	processedOutboxId := executorOutboxId(1, 0, 0, 0)
 	unprocessedOutboxId := executorOutboxId(1, 0, 1, 0)
@@ -199,8 +199,8 @@ func TestSettlement_ExecutorReadPathFixture(t *testing.T) {
 		t.Fatalf("outbox %s not processed", processedOutboxId)
 	case unprocessed:
 		t.Fatalf("outbox %s processed", unprocessedOutboxId)
-	case !globalPause.SubmitPaused:
-		t.Fatalf("global pause %+v want SubmitPaused", globalPause)
+	case !globalPause.RelayPaused:
+		t.Fatalf("global pause %+v want RelayPaused", globalPause)
 	case !domainPause.RelayPaused:
 		t.Fatalf("domain 1 pause %+v want RelayPaused", domainPause)
 	}
@@ -372,7 +372,7 @@ func TestSettlement_ExecutorReadPathFixture(t *testing.T) {
 		accountBlocks = append(accountBlocks, b)
 	}
 
-	var preEmpty, preSettlement, emptyHeight uint64
+	var preEmpty, emptyHeight uint64
 	for _, dm := range momenta {
 		m := dm.Momentum
 		settles := false
@@ -384,14 +384,12 @@ func TestSettlement_ExecutorReadPathFixture(t *testing.T) {
 		switch {
 		case m.Version < 3 && !settles && m.Height >= 2 && preEmpty == 0:
 			preEmpty = m.Height
-		case m.Version < 3 && settles && preSettlement == 0:
-			preSettlement = m.Height
 		case m.Version == 3 && !settles && m.Height > receiveHeight && emptyHeight == 0:
 			emptyHeight = m.Height
 		}
 	}
-	if preEmpty == 0 || preSettlement == 0 || emptyHeight == 0 {
-		t.Fatalf("heights not found: preStateRootEmpty %d preStateRootSettlement %d empty %d", preEmpty, preSettlement, emptyHeight)
+	if preEmpty == 0 || emptyHeight == 0 {
+		t.Fatalf("heights not found: preStateRootEmpty %d empty %d", preEmpty, emptyHeight)
 	}
 
 	fx := executorFixture{
@@ -410,13 +408,12 @@ func TestSettlement_ExecutorReadPathFixture(t *testing.T) {
 		FrontierAccountBlock: accountBlock,
 		AccountBlocks:        accountBlocks,
 		Assignment: executorFixtureAssign{
-			PreStateRootEmptyHeight:      preEmpty,
-			PreStateRootSettlementHeight: preSettlement,
-			SendHeight:                   sendHeight,
-			ReceiveHeight:                receiveHeight,
-			EmptyHeight:                  emptyHeight,
-			RejectedSendHash:             sendHashes[1],
-			Entries:                      entries,
+			PreStateRootEmptyHeight: preEmpty,
+			SendHeight:              sendHeight,
+			ReceiveHeight:           receiveHeight,
+			EmptyHeight:             emptyHeight,
+			RejectedSendHash:        sendHashes[1],
+			Entries:                 entries,
 		},
 		Expected: executorFixtureExpected{
 			DomainRecord:       record,

@@ -124,9 +124,8 @@ func TestDumpContractsABIMethods(t *testing.T) {
 {"address":"z1qxemdeddedxsettlementxxxxxxxxxxqtmqrx9", "name":"ChunkedInputStart", "id":"a17402d7", "signature":"ChunkedInputStart(uint32,hash,uint64,hash,uint64,uint32)"}
 {"address":"z1qxemdeddedxsettlementxxxxxxxxxxqtmqrx9", "name":"CollectReward", "id":"af43d3f0", "signature":"CollectReward()"}
 {"address":"z1qxemdeddedxsettlementxxxxxxxxxxqtmqrx9", "name":"Deposit", "id":"967793fa", "signature":"Deposit(uint32,hash,uint64)"}
-{"address":"z1qxemdeddedxsettlementxxxxxxxxxxqtmqrx9", "name":"InitiateEscapeHatch", "id":"fed58790", "signature":"InitiateEscapeHatch(uint32)"}
 {"address":"z1qxemdeddedxsettlementxxxxxxxxxxqtmqrx9", "name":"Pause", "id":"ce23af21", "signature":"Pause(uint32,bool,uint8,bool)"}
-{"address":"z1qxemdeddedxsettlementxxxxxxxxxxqtmqrx9", "name":"RegisterDomain", "id":"a1011721", "signature":"RegisterDomain(uint32,uint8,uint8,hash,bytes,uint8,uint8,uint8,bytes,bytes,uint8,uint8,uint8,uint8,uint64,uint64)"}
+{"address":"z1qxemdeddedxsettlementxxxxxxxxxxqtmqrx9", "name":"RegisterDomain", "id":"3fcd3af5", "signature":"RegisterDomain(uint32,uint8,uint8,hash,bytes,uint8,uint8,uint8,bytes,bytes,uint8,uint8,uint8,uint64,uint64)"}
 {"address":"z1qxemdeddedxsettlementxxxxxxxxxxqtmqrx9", "name":"RegisterExecutor", "id":"9a3e4268", "signature":"RegisterExecutor(address)"}
 {"address":"z1qxemdeddedxsettlementxxxxxxxxxxqtmqrx9", "name":"RelayMessage", "id":"c9f68fa9", "signature":"RelayMessage(uint32,uint64,bytes,bytes)"}
 {"address":"z1qxemdeddedxsettlementxxxxxxxxxxqtmqrx9", "name":"ReleaseWithdrawals", "id":"be97947e", "signature":"ReleaseWithdrawals(uint32)"}

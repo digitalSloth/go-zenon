@@ -147,6 +147,23 @@ func TestCheckGenesisAcceptsValidConfig(t *testing.T) {
 	}
 }
 
+// The devnet genesis must enforce EmbeddedRefundSpork from height 0.
+func TestDevnetGenesisEnforcesEmbeddedRefundSpork(t *testing.T) {
+	raw, err := os.ReadFile(path.Join("..", "..", "docker", "devnet", "genesis.json"))
+	common.FailIfErr(t, err)
+	config := new(GenesisConfig)
+	common.FailIfErr(t, json.Unmarshal(raw, config))
+	for _, spork := range config.SporkConfig.Sporks {
+		if spork.Id == types.EmbeddedRefundSpork.SporkId {
+			if !spork.Activated || spork.EnforcementHeight != 0 {
+				t.Fatalf("embedded-refund spork: activated %v, enforcement height %d, want true and 0", spork.Activated, spork.EnforcementHeight)
+			}
+			return
+		}
+	}
+	t.Fatal("the devnet genesis has no entry for EmbeddedRefundSpork")
+}
+
 // Each case was accepted by the aggregate checks alone and is now
 // rejected with its own named error, both by CheckGenesis and by
 // ReadGenesisConfigFromFile.

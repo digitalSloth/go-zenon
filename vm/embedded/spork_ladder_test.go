@@ -13,13 +13,13 @@ import (
 	"github.com/zenon-network/go-zenon/vm/vm_context"
 )
 
-// sporkLadderContext answers only the six spork questions sporkVariantKey
-// asks. Every other AccountVmContext method panics on the nil embedded
-// interface, which is what these tests want: the method lookup must not
-// read anything else.
+// sporkLadderContext answers only the eight spork questions
+// sporkVariantKey asks. Every other AccountVmContext method panics on
+// the nil embedded interface, which is what these tests want: the
+// method lookup must not read anything else.
 type sporkLadderContext struct {
 	vm_context.AccountVmContext
-	accelerator, bridgeAndLiquidity, htlc, dynamicPlasma, ptlc, offchainExecution bool
+	accelerator, bridgeAndLiquidity, htlc, dynamicPlasma, ptlc, offchainExecution, stateRoot, embeddedRefund bool
 }
 
 func (c *sporkLadderContext) IsAcceleratorSporkEnforced() bool        { return c.accelerator }
@@ -28,6 +28,8 @@ func (c *sporkLadderContext) IsHtlcSporkEnforced() bool               { return c
 func (c *sporkLadderContext) IsDynamicPlasmaSporkEnforced() bool      { return c.dynamicPlasma }
 func (c *sporkLadderContext) IsPtlcSporkEnforced() bool               { return c.ptlc }
 func (c *sporkLadderContext) IsOffchainExecutionSporkEnforced() bool  { return c.offchainExecution }
+func (c *sporkLadderContext) IsStateRootSporkEnforced() bool          { return c.stateRoot }
+func (c *sporkLadderContext) IsEmbeddedRefundSporkEnforced() bool     { return c.embeddedRefund }
 
 // releasedMethodTable names the table the released lookup (v0.0.9,
 // bb39e31) selects for a legacy spork state. That lookup is a ladder,
@@ -63,11 +65,12 @@ func dumpMethodTable(contracts map[types.Address]*embeddedImplementation) []stri
 }
 
 // TestSporkVariantKey_LegacySporksFormTheReleasedLadder checks the
-// contract map selected for every combination of the six sporks
-// against the tables of the released lookup. The Dynamic Plasma, PTLC
-// and Offchain Execution sporks postdate that lookup and stay
-// independent switches: each adds exactly its own methods on top of the
-// legacy table.
+// contract map selected for every combination of the eight sporks
+// against the tables of the released lookup. The Dynamic Plasma, PTLC,
+// State Root, Offchain Execution and Embedded Refund sporks postdate
+// that lookup and stay independent switches: each adds exactly its own
+// methods on top of the legacy table, except that Settlement needs the
+// last three together.
 func TestSporkVariantKey_LegacySporksFormTheReleasedLadder(t *testing.T) {
 	embeddedVariantsOnce.Do(buildEmbeddedVariants)
 
@@ -75,7 +78,7 @@ func TestSporkVariantKey_LegacySporksFormTheReleasedLadder(t *testing.T) {
 	ptlcContract := fmt.Sprintf("%v ", types.PtlcContract)
 	settlementContract := fmt.Sprintf("%v ", types.SettlementContract)
 
-	for key := 0; key < 64; key++ {
+	for key := 0; key < 256; key++ {
 		context := &sporkLadderContext{
 			accelerator:        key&1 != 0,
 			bridgeAndLiquidity: key&2 != 0,
@@ -83,9 +86,11 @@ func TestSporkVariantKey_LegacySporksFormTheReleasedLadder(t *testing.T) {
 			dynamicPlasma:      key&8 != 0,
 			ptlc:               key&16 != 0,
 			offchainExecution:  key&32 != 0,
+			stateRoot:          key&64 != 0,
+			embeddedRefund:     key&128 != 0,
 		}
-		name := fmt.Sprintf("accelerator=%v,bridgeAndLiquidity=%v,htlc=%v,dynamicPlasma=%v,ptlc=%v,offchainExecution=%v",
-			context.accelerator, context.bridgeAndLiquidity, context.htlc, context.dynamicPlasma, context.ptlc, context.offchainExecution)
+		name := fmt.Sprintf("accelerator=%v,bridgeAndLiquidity=%v,htlc=%v,dynamicPlasma=%v,ptlc=%v,offchainExecution=%v,stateRoot=%v,embeddedRefund=%v",
+			context.accelerator, context.bridgeAndLiquidity, context.htlc, context.dynamicPlasma, context.ptlc, context.offchainExecution, context.stateRoot, context.embeddedRefund)
 		t.Run(name, func(t *testing.T) {
 			legacy := make([]string, 0)
 			hasSetVariables, ptlcMethods, settlementMethods := false, 0, 0
@@ -118,8 +123,8 @@ func TestSporkVariantKey_LegacySporksFormTheReleasedLadder(t *testing.T) {
 				t.Errorf("PTLC contract has %v methods, want %v", ptlcMethods, wantPtlcMethods)
 			}
 			wantSettlementMethods := 0
-			if context.offchainExecution {
-				wantSettlementMethods = 19
+			if context.offchainExecution && context.stateRoot && context.embeddedRefund {
+				wantSettlementMethods = 18
 			}
 			if settlementMethods != wantSettlementMethods {
 				t.Errorf("Settlement contract has %v methods, want %v", settlementMethods, wantSettlementMethods)

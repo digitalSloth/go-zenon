@@ -38,6 +38,8 @@ func (ctx *testTrailingBytesContext) IsBridgeAndLiquiditySporkEnforced() bool   
 func (ctx *testTrailingBytesContext) IsDynamicPlasmaSporkEnforced() bool             { return ctx.dpEnforced }
 func (ctx *testTrailingBytesContext) IsPtlcSporkEnforced() bool                      { return true }
 func (ctx *testTrailingBytesContext) IsOffchainExecutionSporkEnforced() bool         { return false }
+func (ctx *testTrailingBytesContext) IsStateRootSporkEnforced() bool                 { return false }
+func (ctx *testTrailingBytesContext) IsEmbeddedRefundSporkEnforced() bool            { return false }
 func (ctx *testTrailingBytesContext) GetPillarWeights() (map[string]*big.Int, error) {
 	return nil, nil
 }

@@ -66,6 +66,21 @@ func saveBridgeConstants(t *testing.T) {
 	})
 }
 
+// saveSettlementConstants saves and restores the mutable Settlement
+// time-challenge and pause constants.
+func saveSettlementConstants(t *testing.T) {
+	savedWindow := constants.ChallengeValidityWindow
+	savedUpgrade := constants.MinRuntimeUpgradeDelay
+	savedMaxPause := constants.MaxPauseDuration
+	savedCooldown := constants.PauseCooldown
+	t.Cleanup(func() {
+		constants.ChallengeValidityWindow = savedWindow
+		constants.MinRuntimeUpgradeDelay = savedUpgrade
+		constants.MaxPauseDuration = savedMaxPause
+		constants.PauseCooldown = savedCooldown
+	})
+}
+
 // saveChainGlobals saves and restores mutable chain globals.
 func saveChainGlobals(t *testing.T) {
 	savedMaxUncommitted := chain.MaxUncommittedBlocksPerAccount

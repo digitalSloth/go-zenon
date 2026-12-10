@@ -17,6 +17,7 @@ func TestSettlement_SubmitBatch_RejectsEachVersionFieldAndStoresFeeTotal(t *test
 	constants.MinAdministratorDelay = 10
 	savedMin := constants.WithdrawalDelayMin
 	constants.WithdrawalDelayMin = 10
+	constants.MinRuntimeUpgradeDelay = 10
 	t.Cleanup(func() { constants.WithdrawalDelayMin = savedMin })
 
 	registerDomains(t, z, 1)

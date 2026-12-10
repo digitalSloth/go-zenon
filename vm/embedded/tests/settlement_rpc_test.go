@@ -63,7 +63,7 @@ func TestSettlementRpc_EmptyBeforeActivation(t *testing.T) {
 	drs, err := a.GetChunkedInputRecordsByCaller(1, g.User1.Address, 0, 10)
 	expectRpcJson(t, drs, err, `{"count":0,"list":[]}`)
 	ps, err := a.GetPauseState()
-	expectRpcJson(t, ps, err, `{"global":{"submitPaused":false,"relayPaused":false},"domains":[]}`)
+	expectRpcJson(t, ps, err, `{"global":{"submitPaused":false,"relayPaused":false,"submitEndHeight":0,"relayEndHeight":0},"domains":[]}`)
 	pc, err := a.GetPeripheryConfig()
 	expectRpcJson(t, pc, err, `null`)
 	es, err := a.GetExecutorSet()
@@ -91,18 +91,11 @@ func TestSettlementRpc_Domains(t *testing.T) {
 	advanceMomentums(t, z, constants.MinSoftDelay)
 	settlementCall(t, z, setApprovedDAModesStep(g.User5.Address, 1, []byte{0}), nil)
 	settlementCall(t, z, pauseStep(g.User5.Address, 1, false, definition.PauseScopeSubmit, true), nil)
-	settlementCall(t, z, pauseStep(g.User5.Address, 7, false, definition.PauseScopeRelay, true), nil)
-	settlementCall(t, z, initiateEscapeHatchStep(g.User5.Address, 1), nil)
-	advanceMomentums(t, z, constants.MinAdministratorDelay)
-	settlementCall(t, z, initiateEscapeHatchStep(g.User5.Address, 1), nil)
+	settlementCall(t, z, pauseStep(g.User5.Address, 2, false, definition.PauseScopeRelay, true), nil)
 
-	hatch, err := definition.GetEscapeHatchRecord(settlementStorage(t, z), 1)
-	common.FailIfErr(t, err)
-	if hatch.TriggeredAtHeight == 0 {
-		t.Fatal("expected a triggered escape hatch")
-	}
-
-	domain := func(id uint32, submitPaused bool, modes, escapeHatch string) string {
+	domain := func(id uint32, submitPaused, relayPaused bool, modes string) string {
+		pause, err := definition.GetDomainPauseState(settlementStorage(t, z), id)
+		common.FailIfErr(t, err)
 		return fmt.Sprintf(`{
 			"domainId": %d,
 			"domainClass": %d,
@@ -115,7 +108,6 @@ func TestSettlementRpc_Domains(t *testing.T) {
 			"foreignProfile": %d,
 			"profileConfig": "",
 			"chainBinding": "",
-			"minExecutors": 1,
 			"proposerPolicy": %d,
 			"finalityModel": %d,
 			"status": %d,
@@ -124,20 +116,20 @@ func TestSettlementRpc_Domains(t *testing.T) {
 			"withdrawalDelay": %d,
 			"runtimeUpgradeDelay": %d,
 			"approvedDAModes": %s,
-			"pauseState": {"submitPaused": %t, "relayPaused": false},
+			"pauseState": {"submitPaused": %t, "relayPaused": %t, "submitEndHeight": %d, "relayEndHeight": %d},
 			"inputCursor": {"consumedInputCount": 0, "nextBatchId": 0},
 			"receivedInputCount": 0,
-			"inputChainHead": %q,
-			"escapeHatch": %s
+			"inputChainHead": %q
 		}`, id, definition.DomainClassExecution, definition.RuntimeKindWASM,
 			domainRecordOf(t, z, id).StfSpecHash.String(), types.ZeroHash.String(), base64.StdEncoding.EncodeToString(encodedRuntimeConfig(nil)),
 			definition.InputSourceL1Native, definition.ExecProfileAttestation, definition.ForeignProfileNone,
 			definition.ProposerPolicySingle, definition.FinalityModelDelay, definition.DomainStatusActive,
 			domainRecordOf(t, z, id).BacklogSinceHeight, domainRecordOf(t, z, id).ActivationHeight,
-			constants.WithdrawalDelayMin, constants.WithdrawalDelayMin, modes, submitPaused, types.ZeroHash.String(), escapeHatch)
+			constants.WithdrawalDelayMin, domainConfigOf(t, z, id).RuntimeUpgradeDelay, modes,
+			submitPaused, relayPaused, pause.EndHeight(definition.PauseScopeSubmit), pause.EndHeight(definition.PauseScopeRelay), types.ZeroHash.String())
 	}
-	domain1 := domain(1, true, `[0]`, fmt.Sprintf(`{"triggeredAtHeight": %d}`, hatch.TriggeredAtHeight))
-	domain2 := domain(2, false, `[]`, `null`)
+	domain1 := domain(1, true, false, `[0]`)
+	domain2 := domain(2, false, true, `[0]`)
 
 	d1, err := a.GetDomainInfo(1)
 	expectRpcJson(t, d1, err, domain1)
@@ -160,14 +152,19 @@ func TestSettlementRpc_Domains(t *testing.T) {
 		t.Fatalf("expected ErrPageSizeParamTooBig, got %v", err)
 	}
 
+	endHeight := func(id uint32, scope uint8) uint64 {
+		pause, err := definition.GetDomainPauseState(settlementStorage(t, z), id)
+		common.FailIfErr(t, err)
+		return pause.EndHeight(scope)
+	}
 	ps, err := a.GetPauseState()
-	expectRpcJson(t, ps, err, `{
-		"global": {"submitPaused": false, "relayPaused": false},
+	expectRpcJson(t, ps, err, fmt.Sprintf(`{
+		"global": {"submitPaused": false, "relayPaused": false, "submitEndHeight": 0, "relayEndHeight": 0},
 		"domains": [
-			{"domainId": 1, "submitPaused": true, "relayPaused": false},
-			{"domainId": 7, "submitPaused": false, "relayPaused": true}
+			{"domainId": 1, "status": 0, "submitPaused": true, "relayPaused": false, "submitEndHeight": %d, "relayEndHeight": 0},
+			{"domainId": 2, "status": 0, "submitPaused": false, "relayPaused": true, "submitEndHeight": 0, "relayEndHeight": %d}
 		]
-	}`)
+	}`, endHeight(1, definition.PauseScopeSubmit), endHeight(2, definition.PauseScopeRelay)))
 }
 
 // batchesFixture returns the withdrawal fixture plus a second batch
@@ -310,6 +307,7 @@ func TestSettlementRpc_Custody(t *testing.T) {
 		"assetId": %q,
 		"maxBatchWithdrawal": "1000",
 		"cumulativeDeposited": "150",
+		"cumulativeCredited": "150",
 		"totalDeposited": "150",
 		"pendingWithdrawalReserve": "140",
 		"totalReleased": "0"
@@ -325,6 +323,30 @@ func TestSettlementRpc_Custody(t *testing.T) {
 	if info.PendingWithdrawalReserve != "0" || info.TotalReleased != "140" {
 		t.Fatalf("unexpected asset counters after release: %+v", info)
 	}
+}
+
+func TestSettlementRpc_AssetInfoCreditStartsAtZero(t *testing.T) {
+	z := newSettlementZenon(t)
+	constants.MinSoftDelay = 10
+	constants.MinAdministratorDelay = 10
+	a := embedded.NewSettlementApi(z)
+
+	registerDomains(t, z, 1)
+	znn := assetIdFor(types.ZnnTokenStandard)
+	configureAsset(t, z, 1, znn)
+	settlementCall(t, z, depositStep(g.User2.Address, types.ZnnTokenStandard, 100, 1, types.Hash{0x07}, 5000), nil)
+
+	info, err := a.GetAssetInfo(1, znn)
+	expectRpcJson(t, info, err, fmt.Sprintf(`{
+		"domainId": 1,
+		"assetId": %q,
+		"maxBatchWithdrawal": "1000",
+		"cumulativeDeposited": "100",
+		"cumulativeCredited": "0",
+		"totalDeposited": "100",
+		"pendingWithdrawalReserve": "0",
+		"totalReleased": "0"
+	}`, znn.String()))
 }
 
 func TestSettlementRpc_ChunkedInputRecords(t *testing.T) {
@@ -448,12 +470,16 @@ func TestSettlementRpc_TimeChallenges(t *testing.T) {
 		t.Fatalf("expected two pending challenges, got %+v %+v", domain, asset)
 	}
 	runtimeUpgradeDelay := domainConfigOf(t, z, 1).RuntimeUpgradeDelay
-	wantDomainDelay := max(uint64(20), runtimeUpgradeDelay)
-	if domain.DueHeight != domain.ChallengeStartHeight+wantDomainDelay+1 {
-		t.Fatalf("RegisterDomain dueHeight %d, start %d, delay %d", domain.DueHeight, domain.ChallengeStartHeight, wantDomainDelay)
+	if domain.DueHeight != domain.ChallengeStartHeight+runtimeUpgradeDelay {
+		t.Fatalf("RegisterDomain dueHeight %d, start %d, delay %d", domain.DueHeight, domain.ChallengeStartHeight, runtimeUpgradeDelay)
 	}
-	if asset.DueHeight != asset.ChallengeStartHeight+11 {
+	if asset.DueHeight != asset.ChallengeStartHeight+constants.MinSoftDelay {
 		t.Fatalf("SetAssetConfig dueHeight %d, start %d", asset.DueHeight, asset.ChallengeStartHeight)
+	}
+	for _, c := range []*embedded.SettlementTimeChallenge{domain, asset} {
+		if c.ExpiresAtHeight != c.DueHeight+constants.ChallengeValidityWindow+1 || c.IsExpired {
+			t.Fatalf("expected a live challenge expiring at dueHeight + window + 1, got %+v", c)
+		}
 	}
 	if !strings.HasSuffix(asset.MethodName, assetId.String()) {
 		t.Fatalf("expected the asset id in %q", asset.MethodName)
@@ -489,5 +515,46 @@ func TestSettlementRpc_TimeChallenges(t *testing.T) {
 	}
 	if timeChallengeByPrefix(t, a, definition.SettlementRegisterDomainMethodName+"/1") == nil {
 		t.Fatal("expected the unapplied challenge to remain")
+	}
+}
+
+func TestSettlementRpc_DomainInfoBacklogSinceAfterLapsedPause(t *testing.T) {
+	z, _, _ := newFallbackZenon(t, 100000)
+	a := embedded.NewSettlementApi(z)
+	b := domainRecordOf(t, z, 1).BacklogSinceHeight
+	if b == 0 {
+		t.Fatal("expected a backlog")
+	}
+	constants.MaxPauseDuration = 20
+	rpcSince := func() uint64 {
+		t.Helper()
+		info, err := a.GetDomainInfo(1)
+		common.FailIfErr(t, err)
+		return info.BacklogSinceHeight
+	}
+
+	if got := rpcSince(); got != b {
+		t.Fatalf("expected backlogSinceHeight %d before any pause, got %d", b, got)
+	}
+	p := frontierHeight(t, z) + 3
+	pauseAt(t, z, p, 1, false, definition.PauseScopeSubmit, true, nil)
+	if got := rpcSince(); got != b {
+		t.Fatalf("expected backlogSinceHeight %d while paused, got %d", b, got)
+	}
+
+	// The pause lapses at p + MaxPauseDuration without a call; the view
+	// reports that end height, the stored record is untouched.
+	e := p + constants.MaxPauseDuration
+	z.InsertMomentumsTo(e)
+	if got := rpcSince(); got != e {
+		t.Fatalf("expected backlogSinceHeight %d after the lapse, got %d", e, got)
+	}
+	if stored := domainRecordOf(t, z, 1).BacklogSinceHeight; stored != b {
+		t.Fatalf("expected the stored backlog height %d, got %d", b, stored)
+	}
+	list, err := a.GetAllDomains(0, 10)
+	common.FailIfErr(t, err)
+	if len(list.List) != 1 || list.List[0].BacklogSinceHeight != e {
+		t.Fatalf("expected the list view to report %d, got %+v", e, list.List)
 	}
 }

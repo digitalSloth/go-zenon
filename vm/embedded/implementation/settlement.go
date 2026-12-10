@@ -161,7 +161,6 @@ type SettlementRegisterDomainParam struct {
 	ForeignProfile      uint8
 	ProfileConfig       []byte
 	ChainBinding        []byte
-	MinExecutors        uint8
 	ProposerPolicy      uint8
 	FinalityModel       uint8
 	Status              uint8
@@ -187,16 +186,70 @@ func validateRuntimeConfig(b []byte) error {
 	}
 	if c.MaxCallPayload > constants.MaxOnChainCommitmentSize ||
 		!constants.IsInputGasInBounds(c.MaxInputGas) ||
+		c.MaxOutboxPerExecution > constants.MaxOutboxPerExecutionCeiling ||
 		c.MaxReturnData > c.MaxExecutionResult ||
 		!constants.IsRuntimeValueInBounds(c.MaxExecutionResult) ||
 		!constants.IsRuntimeValueInBounds(c.MaxStateValueSize) ||
-		!constants.IsRuntimeValueInBounds(c.MaxEventDataSize) {
+		!constants.IsRuntimeValueInBounds(c.MaxEventDataSize) ||
+		!constants.IsRuntimeValueInBounds(c.MaxChunkedPayload) {
 		return constants.ErrForbiddenParam
 	}
 	if c.StorageFees != definition.StorageFeesSettlementQuota && c.StorageFees != definition.StorageFeesRuntime {
 		return constants.ErrForbiddenParam
 	}
 	return nil
+}
+
+// settlementTimeChallenge advances scope's challenge at height. When a
+// pending record (see definition.ComputeChallengeTiming) has
+// paramsHash, it fails with constants.ErrTimeChallengeNotDue below the
+// due height or while a covering pause is in force, and otherwise
+// deletes the record and returns true. In every other case (absent,
+// other params, lapsed) it saves {scope, paramsHash, height, delay} and
+// returns false.
+func settlementTimeChallenge(storage db.DB, height uint64, scope string, paramsHash types.Hash, delay uint64) (bool, error) {
+	stored, err := definition.GetSettlementChallenge(storage, scope)
+	if err != nil && err != constants.ErrDataNonExistent {
+		return false, err
+	}
+	if err == nil && stored.ParamsHash == paramsHash {
+		timing, err := definition.GetChallengeTiming(storage, stored, height)
+		if err != nil {
+			return false, err
+		}
+		if timing.IsPending(height) {
+			if timing.Paused || height < timing.DueHeight {
+				return false, constants.ErrTimeChallengeNotDue
+			}
+			if err := stored.Delete(storage); err != nil {
+				return false, err
+			}
+			return true, nil
+		}
+	}
+	challenge := &definition.SettlementChallenge{
+		Scope:       scope,
+		ParamsHash:  paramsHash,
+		StartHeight: height,
+		Delay:       delay,
+	}
+	return false, challenge.Save(storage)
+}
+
+// challengePending reports whether scope has a stored challenge that
+// is pending at height.
+func challengePending(storage db.DB, scope string, height uint64) (bool, error) {
+	stored, err := definition.GetSettlementChallenge(storage, scope)
+	if err == constants.ErrDataNonExistent {
+		return false, nil
+	} else if err != nil {
+		return false, err
+	}
+	timing, err := definition.GetChallengeTiming(storage, stored, height)
+	if err != nil {
+		return false, err
+	}
+	return timing.IsPending(height), nil
 }
 
 type SettlementRegisterDomainMethod struct{ MethodName string }
@@ -223,8 +276,7 @@ func (p *SettlementRegisterDomainMethod) ValidateSendBlock(block *nom.AccountBlo
 		param.InputSource != definition.InputSourceL1Native ||
 		param.ExecProfile != definition.ExecProfileAttestation ||
 		param.ForeignProfile != definition.ForeignProfileNone ||
-		param.FinalityModel != definition.FinalityModelDelay ||
-		param.MinExecutors != 1 {
+		param.FinalityModel != definition.FinalityModelDelay {
 		return constants.ErrForbiddenParam
 	}
 	if param.ProposerPolicy != definition.ProposerPolicySingle && param.ProposerPolicy != definition.ProposerPolicyRoundRobin {
@@ -260,7 +312,6 @@ func (p *SettlementRegisterDomainMethod) ValidateSendBlock(block *nom.AccountBlo
 		param.ForeignProfile,
 		param.ProfileConfig,
 		param.ChainBinding,
-		param.MinExecutors,
 		param.ProposerPolicy,
 		param.FinalityModel,
 		param.Status,
@@ -303,7 +354,6 @@ func (p *SettlementRegisterDomainMethod) ReceiveBlock(context vm_context.Account
 		ForeignProfile:   param.ForeignProfile,
 		ProfileConfig:    param.ProfileConfig,
 		ChainBinding:     param.ChainBinding,
-		MinExecutors:     param.MinExecutors,
 		ProposerPolicy:   param.ProposerPolicy,
 		FinalityModel:    param.FinalityModel,
 		Status:           param.Status,
@@ -342,8 +392,14 @@ func (p *SettlementRegisterDomainMethod) ReceiveBlock(context vm_context.Account
 			WithdrawalDelay:     param.WithdrawalDelay,
 			RuntimeUpgradeDelay: param.RuntimeUpgradeDelay,
 		}
+		runtimeConfig, err := definition.DecodeRuntimeConfig(param.RuntimeConfig)
+		if err != nil {
+			return nil, err
+		}
 		common.DealWithErr(record.Save(context.Storage()))
 		common.DealWithErr(config.Save(context.Storage()))
+		common.DealWithErr(definition.RaisePeakMaxOutboxPerExecution(context.Storage(), param.DomainId, runtimeConfig.MaxOutboxPerExecution))
+		common.DealWithErr((&definition.ApprovedDAModeSet{DomainId: param.DomainId, Modes: []byte{definition.DAModeBestEffort}}).Save(context.Storage()))
 		common.DealWithErr(definition.SetLastDomainId(context.Storage(), param.DomainId))
 		return nil, nil
 	}
@@ -373,11 +429,34 @@ func (p *SettlementRegisterDomainMethod) ReceiveBlock(context vm_context.Account
 		return nil, constants.ErrForbiddenParam
 	}
 
-	executorsChanged := param.MinExecutors != record.MinExecutors
+	// max_state_value_size is the one runtimeConfig field that never
+	// moves down: stored state values may already be as large as it.
+	storedConfig, err := definition.DecodeRuntimeConfig(record.RuntimeConfig)
+	if err != nil {
+		return nil, err
+	}
+	newConfig, err := definition.DecodeRuntimeConfig(param.RuntimeConfig)
+	if err != nil {
+		return nil, err
+	}
+	if newConfig.MaxStateValueSize < storedConfig.MaxStateValueSize {
+		return nil, constants.ErrForbiddenParam
+	}
+
 	specChanged := candidate.StfSpecHash != record.StfSpecHash
 	statusChanged := param.Status != record.Status
-	if !executorsChanged && !specChanged && !statusChanged {
+	if !specChanged && !statusChanged {
 		return nil, constants.ErrForbiddenParam
+	}
+
+	if specChanged {
+		configPending, err := challengePending(context.Storage(), fmt.Sprintf("%s/%d", definition.SettlementSetDomainConfigMethodName, param.DomainId), frontier.Height)
+		if err != nil {
+			return nil, err
+		}
+		if configPending {
+			return nil, constants.ErrForbiddenParam
+		}
 	}
 
 	// Status never enters a time challenge and applies on every call that
@@ -387,33 +466,18 @@ func (p *SettlementRegisterDomainMethod) ReceiveBlock(context vm_context.Account
 	}
 	record.Status = param.Status
 
-	if executorsChanged || specChanged {
-		var delay uint64
-		if executorsChanged {
-			delay = constants.MinAdministratorDelay
-		}
-		if specChanged && config.RuntimeUpgradeDelay > delay {
-			delay = config.RuntimeUpgradeDelay
-		}
-		paramsHash := crypto.Hash(
-			common.Uint32ToBytes(param.DomainId),
-			candidate.StfSpecHash.Bytes(),
-			[]byte{param.MinExecutors},
-			common.Uint64ToBytes(param.WithdrawalDelay),
-			common.Uint64ToBytes(param.RuntimeUpgradeDelay),
-		)
-		timeChallengeInfo, err := TimeChallenge(context, fmt.Sprintf("%s/%d", p.MethodName, param.DomainId), paramsHash, delay)
+	if specChanged {
+		paramsHash := definition.RegisterDomainParamsHash(param.DomainId, candidate.StfSpecHash, param.WithdrawalDelay, param.RuntimeUpgradeDelay)
+		completed, err := settlementTimeChallenge(context.Storage(), frontier.Height, fmt.Sprintf("%s/%d", p.MethodName, param.DomainId), paramsHash, config.RuntimeUpgradeDelay)
 		if err != nil {
 			return nil, err
 		}
-		// if paramsHash is not zero it means we had a new challenge; only the status is applied
-		if !timeChallengeInfo.ParamsHash.IsZero() {
-			common.DealWithErr(record.Save(context.Storage()))
-			return nil, nil
+		// a new challenge applies only the status
+		if completed {
+			record.RuntimeConfig = param.RuntimeConfig
+			record.StfSpecHash = candidate.StfSpecHash
+			common.DealWithErr(definition.RaisePeakMaxOutboxPerExecution(context.Storage(), param.DomainId, newConfig.MaxOutboxPerExecution))
 		}
-		record.MinExecutors = param.MinExecutors
-		record.RuntimeConfig = param.RuntimeConfig
-		record.StfSpecHash = candidate.StfSpecHash
 	}
 
 	common.DealWithErr(record.Save(context.Storage()))
@@ -474,18 +538,37 @@ func (p *SettlementSetDomainConfigMethod) ReceiveBlock(context vm_context.Accoun
 	if _, err := getRegisteredDomain(context, param.DomainId); err != nil {
 		return nil, err
 	}
-
-	paramsHash := crypto.Hash(
-		common.Uint32ToBytes(param.DomainId),
-		common.Uint64ToBytes(param.WithdrawalDelay),
-		common.Uint64ToBytes(param.RuntimeUpgradeDelay),
-	)
-	timeChallengeInfo, err := TimeChallenge(context, fmt.Sprintf("%s/%d", p.MethodName, param.DomainId), paramsHash, constants.MinSoftDelay)
+	stored, err := definition.GetDomainConfig(context.Storage(), param.DomainId)
 	if err != nil {
 		return nil, err
 	}
-	// if paramsHash is not zero it means we had a new challenge and we can't go further to save the change into local db
-	if !timeChallengeInfo.ParamsHash.IsZero() {
+	frontier, err := context.GetFrontierMomentum()
+	if err != nil {
+		return nil, err
+	}
+	runtimePending, err := challengePending(context.Storage(), fmt.Sprintf("%s/%d", definition.SettlementRegisterDomainMethodName, param.DomainId), frontier.Height)
+	if err != nil {
+		return nil, err
+	}
+	if runtimePending {
+		return nil, constants.ErrForbiddenParam
+	}
+
+	// A lowered delay takes effect only after its old value.
+	delay := constants.MinSoftDelay
+	if param.RuntimeUpgradeDelay < stored.RuntimeUpgradeDelay {
+		delay = max(delay, stored.RuntimeUpgradeDelay)
+	}
+	if param.WithdrawalDelay < stored.WithdrawalDelay {
+		delay = max(delay, stored.WithdrawalDelay)
+	}
+
+	paramsHash := definition.SetDomainConfigParamsHash(param.DomainId, param.WithdrawalDelay, param.RuntimeUpgradeDelay)
+	completed, err := settlementTimeChallenge(context.Storage(), frontier.Height, fmt.Sprintf("%s/%d", p.MethodName, param.DomainId), paramsHash, delay)
+	if err != nil {
+		return nil, err
+	}
+	if !completed {
 		return nil, nil
 	}
 
@@ -563,27 +646,31 @@ func (p *SettlementSetAssetConfigMethod) ReceiveBlock(context vm_context.Account
 	if !embedded {
 		return nil, constants.ErrForbiddenParam
 	}
+	// Raising the cap waits for the administrator delay.
+	delay := constants.MinSoftDelay
 	stored, err := definition.GetAssetConfig(context.Storage(), param.DomainId, param.AssetId)
 	if err == nil {
 		if param.MaxBatchWithdrawal.Cmp(stored.MaxBatchWithdrawal) < 0 {
 			return nil, constants.ErrForbiddenParam
 		}
+		if param.MaxBatchWithdrawal.Cmp(stored.MaxBatchWithdrawal) > 0 {
+			delay = constants.MinAdministratorDelay
+		}
 	} else if err != constants.ErrDataNonExistent {
 		return nil, err
 	}
-
-	paramsHash := crypto.Hash(
-		common.Uint32ToBytes(param.DomainId),
-		param.AssetId.Bytes(),
-		common.BigIntToBytes(param.MaxBatchWithdrawal),
-	)
-	scope := fmt.Sprintf("%s/%d/%s", p.MethodName, param.DomainId, param.AssetId.String())
-	timeChallengeInfo, err := TimeChallenge(context, scope, paramsHash, constants.MinSoftDelay)
+	frontier, err := context.GetFrontierMomentum()
 	if err != nil {
 		return nil, err
 	}
-	// if paramsHash is not zero it means we had a new challenge and we can't go further to save the change into local db
-	if !timeChallengeInfo.ParamsHash.IsZero() {
+
+	paramsHash := definition.SetAssetConfigParamsHash(param.DomainId, param.AssetId, param.MaxBatchWithdrawal)
+	scope := fmt.Sprintf("%s/%d/%s", p.MethodName, param.DomainId, param.AssetId.String())
+	completed, err := settlementTimeChallenge(context.Storage(), frontier.Height, scope, paramsHash, delay)
+	if err != nil {
+		return nil, err
+	}
+	if !completed {
 		return nil, nil
 	}
 
@@ -654,13 +741,16 @@ func (p *SettlementSetApprovedDAModesMethod) ReceiveBlock(context vm_context.Acc
 		return nil, err
 	}
 
-	paramsHash := crypto.Hash(common.Uint32ToBytes(param.DomainId), param.Modes)
-	timeChallengeInfo, err := TimeChallenge(context, fmt.Sprintf("%s/%d", p.MethodName, param.DomainId), paramsHash, constants.MinSoftDelay)
+	frontier, err := context.GetFrontierMomentum()
 	if err != nil {
 		return nil, err
 	}
-	// if paramsHash is not zero it means we had a new challenge and we can't go further to save the change into local db
-	if !timeChallengeInfo.ParamsHash.IsZero() {
+	paramsHash := definition.SetApprovedDAModesParamsHash(param.DomainId, param.Modes)
+	completed, err := settlementTimeChallenge(context.Storage(), frontier.Height, fmt.Sprintf("%s/%d", p.MethodName, param.DomainId), paramsHash, constants.MinSoftDelay)
+	if err != nil {
+		return nil, err
+	}
+	if !completed {
 		return nil, nil
 	}
 
@@ -678,6 +768,36 @@ type SettlementPauseParam struct {
 	IsGlobal bool
 	Scope    uint8
 	Active   bool
+}
+
+// deleteLapsedChallenges deletes every stored challenge that the pause
+// target covers and that is not pending at height. A global target
+// covers every challenge and a domain target covers the challenges of
+// that domain. A pause set therefore never makes a lapsed challenge
+// pending again. It reads the pause records before the new pause is
+// written.
+func deleteLapsedChallenges(storage db.DB, param *SettlementPauseParam, height uint64) error {
+	challenges, err := definition.GetSettlementChallenges(storage)
+	if err != nil {
+		return err
+	}
+	for _, challenge := range challenges {
+		if !param.IsGlobal {
+			if id, ok := definition.ChallengeDomainId(challenge.Scope); !ok || id != param.DomainId {
+				continue
+			}
+		}
+		timing, err := definition.GetChallengeTiming(storage, challenge, height)
+		if err != nil {
+			return err
+		}
+		if !timing.IsPending(height) {
+			if err := challenge.Delete(storage); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 type SettlementPauseMethod struct{ MethodName string }
@@ -718,89 +838,64 @@ func (p *SettlementPauseMethod) ReceiveBlock(context vm_context.AccountVmContext
 		return nil, err
 	}
 
-	var state *definition.PauseState
-	var err error
-	if param.IsGlobal {
-		state, err = definition.GetGlobalPauseState(context.Storage())
-	} else {
-		state, err = definition.GetDomainPauseState(context.Storage(), param.DomainId)
+	if !param.IsGlobal {
+		if _, err := getRegisteredDomain(context, param.DomainId); err != nil {
+			return nil, err
+		}
 	}
+	frontier, err := context.GetFrontierMomentum()
 	if err != nil {
 		return nil, err
+	}
+	height := frontier.Height
+
+	global, err := definition.GetGlobalPauseState(context.Storage())
+	if err != nil {
+		return nil, err
+	}
+	target := global
+	covering := []*definition.PauseState{global}
+	if !param.IsGlobal {
+		target, err = definition.GetDomainPauseState(context.Storage(), param.DomainId)
+		if err != nil {
+			return nil, err
+		}
+		covering = append(covering, target)
+	}
+
+	if param.Active {
+		for _, state := range covering {
+			if state.InForce(param.Scope, height) {
+				return nil, constants.ErrForbiddenParam
+			}
+			if end := state.EndHeight(param.Scope); end != 0 && end <= height && height < end+constants.PauseCooldown {
+				return nil, constants.ErrForbiddenParam
+			}
+		}
+	} else if !target.InForce(param.Scope, height) {
+		return nil, constants.ErrForbiddenParam
+	}
+
+	if param.Active {
+		if err := deleteLapsedChallenges(context.Storage(), param, height); err != nil {
+			return nil, err
+		}
 	}
 
 	switch param.Scope {
 	case definition.PauseScopeSubmit:
-		state.SubmitPaused = param.Active
+		target.SubmitPaused = param.Active
+		target.SubmitHeight = height
 	case definition.PauseScopeRelay:
-		state.RelayPaused = param.Active
+		target.RelayPaused = param.Active
+		target.RelayHeight = height
 	}
 
 	if param.IsGlobal {
-		common.DealWithErr(state.SaveGlobal(context.Storage()))
+		common.DealWithErr(target.SaveGlobal(context.Storage()))
 	} else {
-		common.DealWithErr(state.SaveDomain(context.Storage(), param.DomainId))
+		common.DealWithErr(target.SaveDomain(context.Storage(), param.DomainId))
 	}
-	return nil, nil
-}
-
-// ============================================================================
-// InitiateEscapeHatch (stub: signature, durable record and time-lock only;
-// forced withdrawals are not implemented)
-// ============================================================================
-
-type SettlementInitiateEscapeHatchMethod struct{ MethodName string }
-
-func (p *SettlementInitiateEscapeHatchMethod) GetPlasma(plasmaTable *constants.PlasmaTable) (uint64, error) {
-	return plasmaTable.EmbeddedSimple, nil
-}
-func (p *SettlementInitiateEscapeHatchMethod) ValidateSendBlock(block *nom.AccountBlock) error {
-	var err error
-	domainId := new(uint32)
-
-	if err := definition.ABISettlement.UnpackMethod(domainId, p.MethodName, block.Data); err != nil {
-		return constants.ErrUnpackError
-	}
-
-	if block.Amount.Sign() != 0 {
-		return constants.ErrInvalidTokenOrAmount
-	}
-
-	block.Data, err = definition.ABISettlement.PackMethod(p.MethodName, *domainId)
-	return err
-}
-func (p *SettlementInitiateEscapeHatchMethod) ReceiveBlock(context vm_context.AccountVmContext, sendBlock *nom.AccountBlock) ([]*nom.AccountBlock, error) {
-	if err := p.ValidateSendBlock(sendBlock); err != nil {
-		return nil, err
-	}
-
-	if err := checkNetworkAdmin(sendBlock); err != nil {
-		return nil, err
-	}
-
-	domainId := new(uint32)
-	if err := definition.ABISettlement.UnpackMethod(domainId, p.MethodName, sendBlock.Data); err != nil {
-		return nil, err
-	}
-
-	paramsHash := crypto.Hash(common.Uint32ToBytes(*domainId))
-	timeChallengeInfo, err := TimeChallenge(context, p.MethodName, paramsHash, constants.MinAdministratorDelay)
-	if err != nil {
-		return nil, err
-	}
-	// if paramsHash is not zero it means we had a new challenge and we can't go further to save the change into local db
-	if !timeChallengeInfo.ParamsHash.IsZero() {
-		return nil, nil
-	}
-
-	momentum, err := context.GetFrontierMomentum()
-	common.DealWithErr(err)
-
-	record := &definition.EscapeHatchRecord{
-		DomainId:          *domainId,
-		TriggeredAtHeight: momentum.Height,
-	}
-	common.DealWithErr(record.Save(context.Storage()))
 	return nil, nil
 }
 
@@ -864,8 +959,9 @@ func ProposerPrimary(set []*definition.ExecutorSetMember, activePillars []*defin
 // returns the primary the batch marks timed-out, or nil when it marks
 // nobody. The primary is marked only when it has held the role for the
 // fallback delay: the time since the latest of the backlog start, the
-// start of the epoch and the last change to the rotation. It writes
-// nothing.
+// start of the epoch and the last change to the rotation. The backlog
+// start moves to the end of every PAUSE_SUBMIT that has ended since
+// (definition.BacklogSince). It writes nothing.
 func checkProposerEntitlement(storage db.DB, set []*definition.ExecutorSetMember, record *definition.DomainRecord, height uint64, activePillars []*definition.PillarInfo, pillar string) (*definition.ExecutorSetMember, error) {
 	primary := ProposerPrimary(set, activePillars, record.DomainId, feeEpochOf(height))
 	if primary != nil && primary.PillarName == pillar {
@@ -877,14 +973,23 @@ func checkProposerEntitlement(storage db.DB, set []*definition.ExecutorSetMember
 	} else if err != nil {
 		return nil, err
 	}
-	if record.BacklogSinceHeight == 0 || height < record.BacklogSinceHeight ||
-		height-record.BacklogSinceHeight < config.FallbackDelay {
+	global, err := definition.GetGlobalPauseState(storage)
+	if err != nil {
+		return nil, err
+	}
+	domain, err := definition.GetDomainPauseState(storage, record.DomainId)
+	if err != nil {
+		return nil, err
+	}
+	backlogSince := definition.BacklogSince(record, global, domain, height)
+	if backlogSince == 0 || height < backlogSince ||
+		height-backlogSince < config.FallbackDelay {
 		return nil, constants.ErrPermissionDenied
 	}
 	if height-record.ActivationHeight < constants.DomainActivationGrace {
 		return nil, nil
 	}
-	tenureStart := max(record.BacklogSinceHeight, height/constants.FeeEpochMomentums*constants.FeeEpochMomentums)
+	tenureStart := max(backlogSince, height/constants.FeeEpochMomentums*constants.FeeEpochMomentums)
 	changed, err := definition.GetRotationChangedHeight(storage)
 	if err != nil {
 		return nil, err
@@ -955,7 +1060,7 @@ func feeGuardHolds(c *definition.FeeCounters) bool {
 // settleNextFeeEpoch settles the head of the pending-epoch queue and
 // returns the burn total. It returns nil, having written nothing, when the
 // queue is empty, the head is not settleable, PAUSE_RELAY is in force
-// anywhere, or the guard would break.
+// globally, or the guard would break.
 func settleNextFeeEpoch(storage db.DB, height uint64, activePillars []*definition.PillarInfo) (*big.Int, error) {
 	head, err := definition.GetFeeEpochQueueHead(storage)
 	if err == constants.ErrDataNonExistent {
@@ -966,7 +1071,7 @@ func settleNextFeeEpoch(storage db.DB, height uint64, activePillars []*definitio
 	if height < (head.Epoch+1)*constants.FeeEpochMomentums || height < head.FinalityHeight {
 		return nil, nil
 	}
-	paused, err := definition.IsRelayPausedAnywhere(storage)
+	paused, err := definition.IsRelayPausedGlobally(storage, height)
 	if err != nil {
 		return nil, err
 	}
@@ -1104,7 +1209,11 @@ func (p *SettlementCollectRewardMethod) ReceiveBlock(context vm_context.AccountV
 		return nil, err
 	}
 
-	paused, err := definition.IsRelayPausedAnywhere(context.Storage())
+	frontier, err := context.GetFrontierMomentum()
+	if err != nil {
+		return nil, err
+	}
+	paused, err := definition.IsRelayPausedGlobally(context.Storage(), frontier.Height)
 	if err != nil {
 		return nil, err
 	}
@@ -1254,17 +1363,16 @@ func (p *SettlementSetPeripheryConfigMethod) ReceiveBlock(context vm_context.Acc
 		return nil, err
 	}
 
-	paramsHash := crypto.Hash(
-		common.BigIntToBytes(param.ZnnPerByteOfPayload),
-		common.BigIntToBytes(param.ZnnPerByteOfState),
-		common.Uint64ToBytes(param.FallbackDelay),
-	)
-	timeChallengeInfo, err := TimeChallenge(context, p.MethodName, paramsHash, constants.MinSoftDelay)
+	frontier, err := context.GetFrontierMomentum()
 	if err != nil {
 		return nil, err
 	}
-	// if paramsHash is not zero it means we had a new challenge and we can't go further to save the change into local db
-	if !timeChallengeInfo.ParamsHash.IsZero() {
+	paramsHash := definition.SetPeripheryConfigParamsHash(param.ZnnPerByteOfPayload, param.ZnnPerByteOfState, param.FallbackDelay)
+	completed, err := settlementTimeChallenge(context.Storage(), frontier.Height, p.MethodName, paramsHash, constants.MinSoftDelay)
+	if err != nil {
+		return nil, err
+	}
+	if !completed {
 		return nil, nil
 	}
 
@@ -1283,15 +1391,24 @@ func (p *SettlementSetPeripheryConfigMethod) ReceiveBlock(context vm_context.Acc
 
 // getInputDomain returns the record of the domain an input method
 // addresses. It returns ErrForbiddenParam when the domain is not
-// registered or its status is DomainStatusPaused: such a call is not an
-// input. Admin methods keep using getRegisteredDomain, which accepts a
-// paused domain.
-func getInputDomain(context vm_context.AccountVmContext, domainId uint32) (*definition.DomainRecord, error) {
+// registered, ErrSettlementSubmitPaused when PAUSE_SUBMIT is in force
+// at height globally or for the domain, and ErrForbiddenParam when its
+// status is DomainStatusPaused unless admitWhenPaused: such a call is
+// not an input. Admin methods keep using getRegisteredDomain, which
+// accepts a paused domain.
+func getInputDomain(context vm_context.AccountVmContext, domainId uint32, height uint64, admitWhenPaused bool) (*definition.DomainRecord, error) {
 	record, err := getRegisteredDomain(context, domainId)
 	if err != nil {
 		return nil, err
 	}
-	if record.Status == definition.DomainStatusPaused {
+	submitPaused, err := definition.IsSubmitPaused(context.Storage(), domainId, height)
+	if err != nil {
+		return nil, err
+	}
+	if submitPaused {
+		return nil, constants.ErrSettlementSubmitPaused
+	}
+	if record.Status == definition.DomainStatusPaused && !admitWhenPaused {
 		return nil, constants.ErrForbiddenParam
 	}
 	return record, nil
@@ -1309,7 +1426,11 @@ func getInputDomain(context vm_context.AccountVmContext, domainId uint32) (*defi
 // the receive height.
 // For an embedded receive the frontier momentum is the momentum that
 // confirmed the send: consensus fixes the receive's
-// MomentumAcknowledged to it.
+// MomentumAcknowledged to it. Embedded receives drain the sequencer in
+// the order momenta confirmed their sends, so momentum.Height never
+// falls below the height stored for the domain's last admitted input.
+// A lower height is refused with ErrSettlementInputMomentumOrder, so
+// the receive rolls back and no ordinal repeats.
 func admitInput(storage db.DB, momentum *nom.Momentum, domainId uint32, sendBlock *nom.AccountBlock, encoding []byte, assetId types.Hash, amount, fee *big.Int) error {
 	counter, err := definition.GetReceivedInputCounter(storage)
 	if err != nil {
@@ -1322,28 +1443,43 @@ func admitInput(storage db.DB, momentum *nom.Momentum, domainId uint32, sendBloc
 		amount = new(big.Int)
 	}
 
-	head, err := definition.GetInputChainHead(storage, domainId)
-	if err != nil {
-		return err
-	}
-	head.Value = definition.NextInputChainValue(head.Value, &definition.InputRecord{
-		InputEncoding:  encoding,
-		MomentumHeight: momentum.Height,
-		MomentumTime:   momentum.TimestampUnix,
-		MomentumHash:   momentum.Hash,
-		L1Sender:       sendBlock.Address,
-		UsedPlasma:     sendBlock.TotalPlasma,
-		Fee:            fee,
-	})
-
-	domainCounter, err := definition.GetDomainInputCounter(storage, domainId)
-	if err != nil {
-		return err
-	}
 	domain, err := definition.GetDomainRecord(storage, domainId)
 	if err != nil {
 		return err
 	}
+	momentumOrdinal := uint32(0)
+	lastHeight, lastOrdinal, err := definition.GetLastInputMomentum(storage, domainId)
+	if err == nil {
+		if momentum.Height < lastHeight {
+			return constants.ErrSettlementInputMomentumOrder
+		}
+		if momentum.Height == lastHeight {
+			momentumOrdinal = lastOrdinal + 1
+		}
+	} else if err != constants.ErrDataNonExistent {
+		return err
+	}
+	head, err := definition.GetInputChainHead(storage, domainId)
+	if err != nil {
+		return err
+	}
+	domainCounter, err := definition.GetDomainInputCounter(storage, domainId)
+	if err != nil {
+		return err
+	}
+	head.Value = definition.NextInputChainValue(head.Value, &definition.InputRecord{
+		InputEncoding:        encoding,
+		GlobalInputIndex:     counter.Count,
+		MomentumInputOrdinal: momentumOrdinal,
+		MomentumHeight:       momentum.Height,
+		MomentumTime:         momentum.TimestampUnix,
+		MomentumHash:         momentum.Hash,
+		L1Sender:             sendBlock.Address,
+		UsedPlasma:           sendBlock.TotalPlasma,
+		Fee:                  fee,
+		RuntimeConfigHash:    types.NewHash(domain.RuntimeConfig),
+	})
+
 	ordinal := &definition.DomainInputOrdinal{
 		DomainId:               domainId,
 		Ordinal:                domainCounter.Count,
@@ -1359,6 +1495,9 @@ func admitInput(storage db.DB, momentum *nom.Momentum, domainId uint32, sendBloc
 		return err
 	}
 	if err := head.Save(storage); err != nil {
+		return err
+	}
+	if err := definition.SetLastInputMomentum(storage, domainId, momentum.Height, momentumOrdinal); err != nil {
 		return err
 	}
 	if domain.BacklogSinceHeight == 0 {
@@ -1570,7 +1709,11 @@ func (p *SettlementDepositMethod) ReceiveBlock(context vm_context.AccountVmConte
 		return nil, err
 	}
 
-	record, err := getInputDomain(context, param.DomainId)
+	frontier, err := context.GetFrontierMomentum()
+	if err != nil {
+		return nil, err
+	}
+	record, err := getInputDomain(context, param.DomainId, frontier.Height, false)
 	if err != nil {
 		return nil, err
 	}
@@ -1588,10 +1731,6 @@ func (p *SettlementDepositMethod) ReceiveBlock(context vm_context.AccountVmConte
 		return nil, err
 	}
 
-	frontier, err := context.GetFrontierMomentum()
-	if err != nil {
-		return nil, err
-	}
 	encoding := depositInputEncoding(sendBlock.Hash, param, assetId, sendBlock.Amount)
 	if err := admitInput(storage, frontier, param.DomainId, sendBlock, encoding, assetId, sendBlock.Amount, nil); err != nil {
 		return nil, err
@@ -1715,7 +1854,7 @@ func collectBatchInputs(storage db.DB, domainId uint32, startOrdinal, firstInput
 // timed-out marks. The checks write nothing, so a rejected batch
 // changes no state.
 func acceptBatch(storage db.DB, height uint64, activePillars []*definition.PillarInfo, caller types.Address, entry *definition.BatchEntry) error {
-	paused, err := definition.IsSubmitPaused(storage, entry.DomainId)
+	paused, err := definition.IsSubmitPaused(storage, entry.DomainId, height)
 	if err != nil {
 		return err
 	}
@@ -2055,7 +2194,7 @@ func relayOutboxMessage(storage db.DB, height uint64, domainId uint32, batchId u
 		return nil, err
 	}
 
-	paused, err := definition.IsRelayPaused(storage, domainId)
+	paused, err := definition.IsRelayPaused(storage, domainId, height)
 	if err != nil {
 		return nil, err
 	}
@@ -2070,6 +2209,20 @@ func relayOutboxMessage(storage db.DB, height uint64, domainId uint32, batchId u
 		return nil, err
 	}
 	if !batch.IsFinalized(height) {
+		return nil, constants.ErrForbiddenParam
+	}
+	if w.InputIndex < batch.FirstInputSeq || w.InputIndex > batch.LastInputSeq {
+		return nil, constants.ErrForbiddenParam
+	}
+	// The highest max_outbox_per_execution the domain has held bounds
+	// outbox_index, so lowering the field never strands a leaf of a batch
+	// accepted under the higher value. The index equal to the peak is the
+	// refund slot.
+	peak, err := definition.GetPeakMaxOutboxPerExecution(storage, domainId)
+	if err != nil {
+		return nil, err
+	}
+	if w.OutboxIndex > uint32(peak) {
 		return nil, constants.ErrForbiddenParam
 	}
 
@@ -2161,7 +2314,7 @@ func relayOutboxMessage(storage db.DB, height uint64, domainId uint32, batchId u
 // queued withdrawals of the domain in registration order, one send
 // each, and stamps the domain's release rate limit.
 func releaseWithdrawals(storage db.DB, height uint64, domainId uint32) ([]*nom.AccountBlock, error) {
-	paused, err := definition.IsRelayPaused(storage, domainId)
+	paused, err := definition.IsRelayPaused(storage, domainId, height)
 	if err != nil {
 		return nil, err
 	}
@@ -2298,24 +2451,29 @@ func chunkedInputExpired(startHeight, height uint64) bool {
 }
 
 // consumeChunkedInputRecord returns and deletes the live chunked-input
-// record of (domainId, caller, payloadHash). It deletes the header and
-// every chunk entry of the attempt. It returns ErrForbiddenParam, and
-// keeps both, while a chunk is missing.
-func consumeChunkedInputRecord(storage db.DB, domainId uint32, caller types.Address, payloadHash types.Hash, height uint64) (*definition.ChunkedInputRecord, error) {
+// record of (domainId, caller, payloadHash), with the hash of its chunk
+// hashes in index order. It deletes the header and every chunk entry of
+// the attempt. It returns ErrForbiddenParam, and keeps both, while a
+// chunk is missing.
+func consumeChunkedInputRecord(storage db.DB, domainId uint32, caller types.Address, payloadHash types.Hash, height uint64) (*definition.ChunkedInputRecord, types.Hash, error) {
 	record, err := getLiveChunkedInputRecord(storage, domainId, caller, payloadHash, height)
 	if err != nil {
-		return nil, err
+		return nil, types.ZeroHash, err
 	}
 	if record.ReceivedCount != record.ChunkCount {
-		return nil, constants.ErrForbiddenParam
+		return nil, types.ZeroHash, constants.ErrForbiddenParam
+	}
+	chunksHash, err := record.ChunksHash(storage)
+	if err != nil {
+		return nil, types.ZeroHash, err
 	}
 	if err := record.Delete(storage); err != nil {
-		return nil, err
+		return nil, types.ZeroHash, err
 	}
 	if err := definition.DeleteChunkedInputChunks(storage, record.ChunkedInputRecordKey, record.StartHeight); err != nil {
-		return nil, err
+		return nil, types.ZeroHash, err
 	}
-	return record, nil
+	return record, chunksHash, nil
 }
 
 // sweepExpiredChunkedInputStarts pops at most
@@ -2450,7 +2608,11 @@ func (p *SettlementChunkedInputStartMethod) ReceiveBlock(context vm_context.Acco
 		return nil, err
 	}
 
-	domain, err := getInputDomain(context, param.DomainId)
+	frontier, err := context.GetFrontierMomentum()
+	if err != nil {
+		return nil, err
+	}
+	domain, err := getInputDomain(context, param.DomainId, frontier.Height, false)
 	if err != nil {
 		return nil, err
 	}
@@ -2462,10 +2624,6 @@ func (p *SettlementChunkedInputStartMethod) ReceiveBlock(context vm_context.Acco
 		return nil, constants.ErrForbiddenParam
 	}
 
-	frontier, err := context.GetFrontierMomentum()
-	if err != nil {
-		return nil, err
-	}
 	storage := context.Storage()
 	if _, err := getLiveChunkedInputRecord(storage, param.DomainId, sendBlock.Address, param.PayloadHash, frontier.Height); err == nil {
 		return nil, constants.ErrForbiddenParam
@@ -2535,14 +2693,14 @@ func (p *SettlementChunkedInputChunkMethod) ReceiveBlock(context vm_context.Acco
 		return nil, err
 	}
 
-	if _, err := getInputDomain(context, param.DomainId); err != nil {
-		return nil, err
-	}
-
 	frontier, err := context.GetFrontierMomentum()
 	if err != nil {
 		return nil, err
 	}
+	if _, err := getInputDomain(context, param.DomainId, frontier.Height, false); err != nil {
+		return nil, err
+	}
+
 	storage := context.Storage()
 	record, err := getLiveChunkedInputRecord(storage, param.DomainId, sendBlock.Address, param.PayloadHash, frontier.Height)
 	if err != nil {
@@ -2612,7 +2770,11 @@ func (p *SettlementChunkedInputFinalizeMethod) ReceiveBlock(context vm_context.A
 		return nil, err
 	}
 
-	domain, err := getInputDomain(context, param.DomainId)
+	frontier, err := context.GetFrontierMomentum()
+	if err != nil {
+		return nil, err
+	}
+	domain, err := getInputDomain(context, param.DomainId, frontier.Height, false)
 	if err != nil {
 		return nil, err
 	}
@@ -2621,12 +2783,8 @@ func (p *SettlementChunkedInputFinalizeMethod) ReceiveBlock(context vm_context.A
 		return nil, err
 	}
 
-	frontier, err := context.GetFrontierMomentum()
-	if err != nil {
-		return nil, err
-	}
 	storage := context.Storage()
-	record, err := consumeChunkedInputRecord(storage, param.DomainId, sendBlock.Address, param.PayloadHash, frontier.Height)
+	record, chunksHash, err := consumeChunkedInputRecord(storage, param.DomainId, sendBlock.Address, param.PayloadHash, frontier.Height)
 	if err != nil {
 		return nil, err
 	}
@@ -2637,7 +2795,7 @@ func (p *SettlementChunkedInputFinalizeMethod) ReceiveBlock(context vm_context.A
 	if err != nil {
 		return nil, err
 	}
-	return nil, admitInput(storage, frontier, param.DomainId, sendBlock, record.InputEncoding(sendBlock.Hash), types.ZeroHash, nil, fee)
+	return nil, admitInput(storage, frontier, param.DomainId, sendBlock, record.InputEncoding(sendBlock.Hash, chunksHash), types.ZeroHash, nil, fee)
 }
 
 type SettlementCallL2Param struct {
@@ -2726,7 +2884,11 @@ func (p *SettlementCallL2Method) ReceiveBlock(context vm_context.AccountVmContex
 		return nil, err
 	}
 
-	record, err := getInputDomain(context, param.DomainId)
+	frontier, err := context.GetFrontierMomentum()
+	if err != nil {
+		return nil, err
+	}
+	record, err := getInputDomain(context, param.DomainId, frontier.Height, sendBlock.Amount.Sign() == 0)
 	if err != nil {
 		return nil, err
 	}
@@ -2745,10 +2907,6 @@ func (p *SettlementCallL2Method) ReceiveBlock(context vm_context.AccountVmContex
 			return nil, err
 		}
 		amount = sendBlock.Amount
-	}
-	frontier, err := context.GetFrontierMomentum()
-	if err != nil {
-		return nil, err
 	}
 	encoding := callL2InputEncoding(sendBlock.Hash, param, assetId, amount)
 	return nil, admitInput(storage, frontier, param.DomainId, sendBlock, encoding, assetId, amount, nil)
@@ -2789,7 +2947,11 @@ func (p *SettlementBuyStorageMethod) ReceiveBlock(context vm_context.AccountVmCo
 		return nil, err
 	}
 
-	record, err := getInputDomain(context, param.DomainId)
+	frontier, err := context.GetFrontierMomentum()
+	if err != nil {
+		return nil, err
+	}
+	record, err := getInputDomain(context, param.DomainId, frontier.Height, false)
 	if err != nil {
 		return nil, err
 	}
@@ -2808,10 +2970,6 @@ func (p *SettlementBuyStorageMethod) ReceiveBlock(context vm_context.AccountVmCo
 	}
 	fee := new(big.Int).Mul(new(big.Int).SetUint64(param.Bytes), config.ZnnPerByteOfState)
 	if err := collectFee(storage, fee, sendBlock); err != nil {
-		return nil, err
-	}
-	frontier, err := context.GetFrontierMomentum()
-	if err != nil {
 		return nil, err
 	}
 	return nil, admitInput(storage, frontier, param.DomainId, sendBlock, buyStorageInputEncoding(sendBlock.Hash, param), types.ZeroHash, nil, fee)

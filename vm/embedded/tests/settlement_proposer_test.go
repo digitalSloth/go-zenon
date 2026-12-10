@@ -1,6 +1,7 @@
 package tests
 
 import (
+	"fmt"
 	"math/big"
 	"testing"
 
@@ -117,6 +118,7 @@ func newFallbackZenon(t *testing.T, grace uint64) (mock.MockZenon, int64, uint64
 		constants.WithdrawalDelayMin, constants.FallbackDelayMin, constants.DomainActivationGrace = savedMin, savedFloor, savedGrace
 	})
 	constants.WithdrawalDelayMin = 10
+	constants.MinRuntimeUpgradeDelay = 10
 	constants.FallbackDelayMin = 8
 	constants.DomainActivationGrace = grace
 	delay := constants.FallbackDelayMin
@@ -213,6 +215,77 @@ func TestSettlement_RoundRobin_FallbackInsideActivationGraceMarksNobody(t *testi
 	for _, name := range []string{g.Pillar1Name, g.Pillar2Name} {
 		if m := executorOf(t, z, name); m.TimedOut {
 			t.Fatalf("%s was marked inside the grace: %+v", name, m)
+		}
+	}
+}
+
+// fallbackBatchAt submits batch 0 from the executor of the pillar that
+// is not the primary, in a call whose receive sees height h. It returns
+// the primary and the submitter.
+func fallbackBatchAt(t *testing.T, z mock.MockZenon, h uint64, amount int64, want error) (primary, submitter *definition.ExecutorSetMember) {
+	t.Helper()
+	set, err := definition.GetExecutorSet(settlementStorage(t, z))
+	common.FailIfErr(t, err)
+	pillars, err := z.Chain().GetFrontierMomentumStore().GetActivePillars()
+	common.FailIfErr(t, err)
+	primary = implementation.ProposerPrimary(set, pillars, 1, h/constants.FeeEpochMomentums)
+	for _, m := range set {
+		if m.PillarName != primary.PillarName {
+			submitter = m
+		}
+	}
+	root := hashFromByteForTest(0x51)
+	commitment := batchCommitment(1, 0, 0, 0, types.ZeroHash, root, submitter.ExecutorAddress, znnDepositSummary(amount))
+	callAt(t, z, h, submitBatchStep(submitter.ExecutorAddress, commitment), want)
+	return primary, submitter
+}
+
+func TestSettlement_RoundRobin_FallbackWaitsOutASubmitPause(t *testing.T) {
+	for _, global := range []bool{true, false} {
+		for _, lifted := range []bool{true, false} {
+			name := fmt.Sprintf("global=%v lifted=%v", global, lifted)
+
+			// setUp returns the end height e of a PAUSE_SUBMIT that
+			// starts after the backlog and ends later than the backlog
+			// start plus the fallback delay.
+			setUp := func(t *testing.T) (z mock.MockZenon, e, amount, delay uint64) {
+				var deposit int64
+				z, deposit, delay = newFallbackZenon(t, 100000)
+				amount = uint64(deposit)
+				b := domainRecordOf(t, z, 1).BacklogSinceHeight
+				if b == 0 {
+					t.Fatal("expected a backlog")
+				}
+				p := b + 3
+				if lifted {
+					e = b + delay + 4
+					pauseAt(t, z, p, 1, global, pauseSubmit, true, nil)
+					pauseAt(t, z, e, 1, global, pauseSubmit, false, nil)
+					return z, e, amount, delay
+				}
+				constants.MaxPauseDuration = delay + 6
+				pauseAt(t, z, p, 1, global, pauseSubmit, true, nil)
+				return z, p + constants.MaxPauseDuration, amount, delay
+			}
+
+			t.Run(name+" rejected one momentum early", func(t *testing.T) {
+				z, e, amount, delay := setUp(t)
+				fallbackBatchAt(t, z, e+delay-1, int64(amount), constants.ErrPermissionDenied)
+			})
+			t.Run(name+" accepted at the end plus the fallback delay", func(t *testing.T) {
+				z, e, amount, delay := setUp(t)
+				primary, submitter := fallbackBatchAt(t, z, e+delay, int64(amount), nil)
+				entry, err := definition.GetBatchEntry(settlementStorage(t, z), 1, 0)
+				common.FailIfErr(t, err)
+				if entry.ExecutorPillar != submitter.PillarName {
+					t.Fatalf("batch names %q want %q", entry.ExecutorPillar, submitter.PillarName)
+				}
+				for _, m := range []*definition.ExecutorSetMember{primary, submitter} {
+					if executorOf(t, z, m.PillarName).TimedOut {
+						t.Fatalf("%s was marked inside the grace", m.PillarName)
+					}
+				}
+			})
 		}
 	}
 }

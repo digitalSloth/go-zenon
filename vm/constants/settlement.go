@@ -11,14 +11,24 @@ const (
 	MaxCallPayload           = 1024 * 8  // 8 KiB; WASM default of runtimeConfig.max_call_payload; Settlement enforces the domain's value
 	MaxExecutionResult       = 1024 * 32 // 32 KiB
 	MaxBatchInputs           = 64
+	// MaxOutboxPerExecutionCeiling is the Core ceiling on a domain's
+	// runtimeConfig max_outbox_per_execution. Outbox indices run from
+	// 0 to the field's value, the last being the refund slot, so one
+	// batch's outbox holds at most MaxBatchInputs * 256 messages.
+	MaxOutboxPerExecutionCeiling = 255
+
 	MaxChunkData             = 1024 * 15 // 15 KiB
 	ChunkedInputExpiryWindow = 2880      // momentum heights
 	MaxAssetsPerBatch        = 16
 	MaxWithdrawalsPerUpdate  = 16
-	ReleaseIntervalMomentums = 1  // minimum momentums between a domain's accepted ReleaseWithdrawals calls
-	MaxMerkleProofDepth      = 32 // steps in one MerkleProof, for any batch root
-	MaxChunkSweepPerStart    = 2  // expired chunked-input starts swept per accepted start
-	FeeBurnShare             = 30 // percent of each settled fee burned
+	ReleaseIntervalMomentums = 1 // minimum momentums between a domain's accepted ReleaseWithdrawals calls
+	// MaxMerkleProofDepth bounds the steps in one MerkleProof against
+	// any Merkle root of a batch. An outbox root has at most
+	// MaxBatchInputs × 2^16 leaves, a receipt root at most
+	// MaxBatchInputs, and an event root at most 2^16.
+	MaxMerkleProofDepth   = 22
+	MaxChunkSweepPerStart = 2  // expired chunked-input starts swept per accepted start
+	FeeBurnShare          = 30 // percent of each settled fee burned
 )
 
 // Batch commitment version fields, in wire order.
@@ -42,6 +52,23 @@ var (
 	// momentum heights.
 	FeeEpochMomentums = uint64(MomentumsPerEpoch)
 
+	// ChallengeValidityWindow is the number of momentums after its due
+	// height during which a Settlement time challenge can still
+	// complete.
+	ChallengeValidityWindow = uint64(MomentumsPerEpoch)
+
+	// MinRuntimeUpgradeDelay is the floor of a domain's runtime-upgrade
+	// delay (momentum heights).
+	MinRuntimeUpgradeDelay = uint64(2 * MomentumsPerEpoch)
+
+	// MaxPauseDuration is the number of momentums a Settlement pause
+	// stays in force before it lapses.
+	MaxPauseDuration = uint64(7 * MomentumsPerEpoch)
+
+	// PauseCooldown is the number of momentums after a pause ends
+	// during which the same scope cannot be set again.
+	PauseCooldown = uint64(MomentumsPerEpoch)
+
 	// MaxBatchWithdrawal floor/ceiling per (domain, asset).
 	// Non-zero floor; ceiling is a pre-mainnet placeholder that also sizes the bond.
 	MaxBatchWithdrawalFloor = big.NewInt(1)
@@ -58,10 +85,10 @@ var (
 	// pre-mainnet; finalize before mainnet
 	MaxInputGas = uint64(100_000_000)
 
-	// MaxRuntimeValueCeiling is the Core ceiling on the three byte-size
-	// runtimeConfig fields max_execution_result, max_state_value_size and
-	// max_event_data_size. It bounds the per-input witness and trace a
-	// validity proof must cover.
+	// MaxRuntimeValueCeiling is the Core ceiling on the four byte-size
+	// runtimeConfig fields max_execution_result, max_state_value_size,
+	// max_event_data_size and max_chunked_payload. It bounds the
+	// per-input witness and trace a validity proof must cover.
 	//
 	// pre-mainnet; finalize before mainnet
 	MaxRuntimeValueCeiling = uint32(1024 * 1024)
@@ -70,6 +97,10 @@ var (
 	// momentums a domain's oldest unbatched input waits before any ACTIVE
 	// executor-set member may submit its batch.
 	FallbackDelayMin = uint64(60)
+
+	// FallbackDelayMax is the Core ceiling on T. The fallback's tenure
+	// resets each fee epoch, so the fallback opens within a fee epoch.
+	FallbackDelayMax = FeeEpochMomentums / 4
 
 	// DomainActivationGrace is the number of momentums after a domain's
 	// activation height during which a fallback batch on that domain marks
@@ -100,9 +131,9 @@ func IsWithdrawalDelayInBounds(heights uint64) bool {
 }
 
 // IsFallbackDelayInBounds reports whether a T value (momentum heights)
-// is at or above FallbackDelayMin.
+// is within FallbackDelayMin and FallbackDelayMax.
 func IsFallbackDelayInBounds(v uint64) bool {
-	return v >= FallbackDelayMin
+	return v >= FallbackDelayMin && v <= FallbackDelayMax
 }
 
 // IsMaxBatchWithdrawalInBounds reports whether a MaxBatchWithdrawal value is
@@ -124,12 +155,12 @@ func IsMaxBatchMintInBounds(v *big.Int) bool {
 	return v.Cmp(MaxBatchMintFloor) >= 0 && v.Cmp(MaxBatchMintCeiling) <= 0
 }
 
-// IsRuntimeUpgradeDelayValid reports whether a runtime-upgrade (stfSpecHash
-// bump) delay satisfies the mandatory floor relative to the domain's active
-// withdrawal delay and stays within WithdrawalDelayMax, which keeps the
-// time-challenge due-height sum from wrapping uint64.
-func IsRuntimeUpgradeDelayValid(upgradeDelay, activeWithdrawalDelay uint64) bool {
-	return upgradeDelay >= activeWithdrawalDelay && upgradeDelay <= WithdrawalDelayMax
+// IsRuntimeUpgradeDelayValid reports whether a runtime-upgrade
+// (stfSpecHash bump) delay is at least MinRuntimeUpgradeDelay and the
+// domain's withdrawal delay, and stays within WithdrawalDelayMax, which
+// keeps the time-challenge due-height sum from wrapping uint64.
+func IsRuntimeUpgradeDelayValid(upgradeDelay, withdrawalDelay uint64) bool {
+	return upgradeDelay >= MinRuntimeUpgradeDelay && upgradeDelay >= withdrawalDelay && upgradeDelay <= WithdrawalDelayMax
 }
 
 // IsInputGasInBounds reports whether an L2 gas value is below 2^63 - 1, the

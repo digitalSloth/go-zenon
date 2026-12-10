@@ -370,11 +370,12 @@ func TestSettleNextFeeEpoch_OneEpochPerCall(t *testing.T) {
 	}
 }
 
-func TestSettleNextFeeEpoch_RelayPauseBlocksThenReleases(t *testing.T) {
+func TestSettleNextFeeEpoch_GlobalRelayPauseBlocksThenReleases(t *testing.T) {
 	storage := feeTestStorage()
 	seedPending(t, storage, 0, "pillar-a", 101)
 	seedEpoch(t, storage, 0, 0)
 	seedCollected(t, storage, 101)
+	common.FailIfErr(t, (&definition.PauseState{RelayPaused: true}).SaveGlobal(storage))
 	common.FailIfErr(t, (&definition.PauseState{RelayPaused: true}).SaveDomain(storage, 6))
 
 	burn, err := settleNextFeeEpoch(storage, feeEpochLen, feeTestPillars())
@@ -394,7 +395,9 @@ func TestSettleNextFeeEpoch_RelayPauseBlocksThenReleases(t *testing.T) {
 	expectBig(t, "credited while paused", counters.TotalFeesCredited, 0)
 	expectBig(t, "deposit while paused", depositOf(t, storage, feeTestAddress(0xA1)), 0)
 
-	common.FailIfErr(t, (&definition.PauseState{}).SaveDomain(storage, 6))
+	// a lifted global pause releases the epoch while domain 6 stays in
+	// force
+	common.FailIfErr(t, (&definition.PauseState{RelayHeight: feeEpochLen}).SaveGlobal(storage))
 	burn, err = settleNextFeeEpoch(storage, feeEpochLen, feeTestPillars())
 	common.FailIfErr(t, err)
 	expectBig(t, "burn after unpause", burn, 30)
@@ -658,17 +661,18 @@ func TestAdmitInput_FoldsInputChain(t *testing.T) {
 	common.FailIfErr(t, admitInput(storage, testMomentum(7), 2, testSend(2), []byte{0xA2}, types.ZeroHash, nil, big.NewInt(50)))
 	common.FailIfErr(t, admitInput(storage, testMomentum(8), 1, testSend(3), []byte{0xA3}, types.ZeroHash, nil, big.NewInt(300)))
 
+	noConfig := types.NewHash(nil)
 	d1a := definition.NextInputChainValue(types.ZeroHash, &definition.InputRecord{
-		InputEncoding: []byte{0xA1}, MomentumHeight: 7, MomentumTime: 1700000007, MomentumHash: testHash(7),
-		L1Sender: feeTestAddress(1), UsedPlasma: 21001,
+		InputEncoding: []byte{0xA1}, GlobalInputIndex: 0, MomentumHeight: 7, MomentumTime: 1700000007, MomentumHash: testHash(7),
+		L1Sender: feeTestAddress(1), UsedPlasma: 21001, RuntimeConfigHash: noConfig,
 	})
 	d2a := definition.NextInputChainValue(types.ZeroHash, &definition.InputRecord{
-		InputEncoding: []byte{0xA2}, MomentumHeight: 7, MomentumTime: 1700000007, MomentumHash: testHash(7),
-		L1Sender: feeTestAddress(2), UsedPlasma: 21002, Fee: big.NewInt(50),
+		InputEncoding: []byte{0xA2}, GlobalInputIndex: 1, MomentumHeight: 7, MomentumTime: 1700000007, MomentumHash: testHash(7),
+		L1Sender: feeTestAddress(2), UsedPlasma: 21002, Fee: big.NewInt(50), RuntimeConfigHash: noConfig,
 	})
 	d1b := definition.NextInputChainValue(d1a, &definition.InputRecord{
-		InputEncoding: []byte{0xA3}, MomentumHeight: 8, MomentumTime: 1700000008, MomentumHash: testHash(8),
-		L1Sender: feeTestAddress(3), UsedPlasma: 21003, Fee: big.NewInt(300),
+		InputEncoding: []byte{0xA3}, GlobalInputIndex: 2, MomentumHeight: 8, MomentumTime: 1700000008, MomentumHash: testHash(8),
+		L1Sender: feeTestAddress(3), UsedPlasma: 21003, Fee: big.NewInt(300), RuntimeConfigHash: noConfig,
 	})
 
 	for _, w := range []struct {
@@ -713,6 +717,137 @@ func TestAdmitInput_RejectsExhaustedCounter(t *testing.T) {
 	common.FailIfErr(t, err)
 	if total.CumulativeDeposited.Sign() != 0 {
 		t.Fatalf("expected no cumulative total, got %v", total.CumulativeDeposited)
+	}
+	if _, _, err := definition.GetLastInputMomentum(storage, 1); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected no last input momentum, got %v", err)
+	}
+}
+
+func TestAdmitInput_MomentumInputOrdinals(t *testing.T) {
+	storage := feeTestStorage()
+	saveTestDomains(t, storage, 1, 2)
+
+	steps := []struct {
+		domain uint32
+		height uint64
+		send   byte
+	}{{1, 7, 1}, {2, 7, 2}, {1, 7, 3}, {2, 8, 4}, {1, 8, 5}, {1, 8, 6}}
+	for _, st := range steps {
+		common.FailIfErr(t, admitInput(storage, testMomentum(st.height), st.domain, testSend(st.send), []byte{st.send}, types.ZeroHash, nil, nil))
+	}
+
+	noConfig := types.NewHash(nil)
+	wantOrdinals := map[uint32][]uint32{1: {0, 1, 0, 1}, 2: {0, 0}}
+	seen := map[uint32]int{}
+	prev := map[uint32]types.Hash{}
+	for i, st := range steps {
+		n := seen[st.domain]
+		seen[st.domain]++
+		ordinal := wantOrdinals[st.domain][n]
+		want := definition.NextInputChainValue(prev[st.domain], &definition.InputRecord{
+			InputEncoding: []byte{st.send}, GlobalInputIndex: uint64(i), MomentumInputOrdinal: ordinal,
+			MomentumHeight: st.height, MomentumTime: 1700000000 + st.height, MomentumHash: testHash(byte(st.height)),
+			L1Sender: feeTestAddress(st.send), UsedPlasma: 21000 + uint64(st.send), RuntimeConfigHash: noConfig,
+		})
+		prev[st.domain] = want
+		o, err := definition.GetDomainInputOrdinal(storage, st.domain, uint64(n))
+		common.FailIfErr(t, err)
+		if o.InputChainValueAfter != want {
+			t.Fatalf("domain %d input %d: chain value %s want %s", st.domain, n, o.InputChainValueAfter, want)
+		}
+	}
+
+	for _, w := range []struct {
+		domain  uint32
+		height  uint64
+		ordinal uint32
+	}{{1, 8, 1}, {2, 8, 0}} {
+		height, ordinal, err := definition.GetLastInputMomentum(storage, w.domain)
+		common.FailIfErr(t, err)
+		if height != w.height || ordinal != w.ordinal {
+			t.Fatalf("domain %d: last input momentum (%d, %d) want (%d, %d)", w.domain, height, ordinal, w.height, w.ordinal)
+		}
+	}
+	if _, _, err := definition.GetLastInputMomentum(storage, 3); err != constants.ErrDataNonExistent {
+		t.Fatalf("domain 3: got %v want ErrDataNonExistent", err)
+	}
+}
+
+// The first input of a domain at a higher momentum height takes
+// ordinal 0, whatever momenta passed in between.
+func TestAdmitInput_OrdinalRestartsAfterMomentumWithoutDomainInput(t *testing.T) {
+	storage := feeTestStorage()
+	saveTestDomains(t, storage, 1, 2)
+
+	steps := []struct {
+		domain  uint32
+		height  uint64
+		send    byte
+		ordinal uint32
+	}{{1, 7, 1, 0}, {1, 7, 2, 1}, {2, 8, 3, 0}, {1, 9, 4, 0}, {1, 9, 5, 1}, {1, 30, 6, 0}}
+	for _, st := range steps {
+		common.FailIfErr(t, admitInput(storage, testMomentum(st.height), st.domain, testSend(st.send), []byte{st.send}, types.ZeroHash, nil, nil))
+		height, ordinal, err := definition.GetLastInputMomentum(storage, st.domain)
+		common.FailIfErr(t, err)
+		if height != st.height || ordinal != st.ordinal {
+			t.Fatalf("send %d: last input momentum (%d, %d) want (%d, %d)", st.send, height, ordinal, st.height, st.ordinal)
+		}
+	}
+}
+
+// An input at a momentum height below the domain's last input is
+// refused and leaves the stored value, counters and chain untouched.
+func TestAdmitInput_RefusesMomentumBelowLastInput(t *testing.T) {
+	storage := feeTestStorage()
+	saveTestDomains(t, storage, 1)
+	common.FailIfErr(t, admitInput(storage, testMomentum(9), 1, testSend(1), []byte{1}, types.ZeroHash, nil, nil))
+
+	err := admitInput(storage, testMomentum(8), 1, testSend(2), []byte{2}, types.ZeroHash, nil, nil)
+	if err != constants.ErrSettlementInputMomentumOrder {
+		t.Fatalf("got %v want ErrSettlementInputMomentumOrder", err)
+	}
+	height, ordinal, err := definition.GetLastInputMomentum(storage, 1)
+	common.FailIfErr(t, err)
+	if height != 9 || ordinal != 0 {
+		t.Fatalf("last input momentum (%d, %d) want (9, 0)", height, ordinal)
+	}
+	counter, err := definition.GetDomainInputCounter(storage, 1)
+	common.FailIfErr(t, err)
+	if counter.Count != 1 {
+		t.Fatalf("domain input counter %d want 1", counter.Count)
+	}
+}
+
+func TestAdmitInput_RecordsRuntimeConfigAtTheReceive(t *testing.T) {
+	storage := feeTestStorage()
+	configX := (&definition.RuntimeConfig{MaxInputGas: 1}).Encode()
+	configY := (&definition.RuntimeConfig{MaxInputGas: 2}).Encode()
+	saveConfig := func(config []byte) {
+		common.FailIfErr(t, (&definition.DomainRecord{DomainRecordKey: definition.DomainRecordKey{DomainId: 1}, RuntimeConfig: config}).Save(storage))
+	}
+
+	saveConfig(configX)
+	common.FailIfErr(t, admitInput(storage, testMomentum(7), 1, testSend(1), []byte{0xA1}, types.ZeroHash, nil, nil))
+	saveConfig(configY)
+	common.FailIfErr(t, admitInput(storage, testMomentum(8), 1, testSend(2), []byte{0xA2}, types.ZeroHash, nil, nil))
+
+	first := definition.NextInputChainValue(types.ZeroHash, &definition.InputRecord{
+		InputEncoding: []byte{0xA1}, GlobalInputIndex: 0, MomentumHeight: 7, MomentumTime: 1700000007, MomentumHash: testHash(7),
+		L1Sender: feeTestAddress(1), UsedPlasma: 21001, RuntimeConfigHash: types.NewHash(configX),
+	})
+	second := definition.NextInputChainValue(first, &definition.InputRecord{
+		InputEncoding: []byte{0xA2}, GlobalInputIndex: 1, MomentumHeight: 8, MomentumTime: 1700000008, MomentumHash: testHash(8),
+		L1Sender: feeTestAddress(2), UsedPlasma: 21002, RuntimeConfigHash: types.NewHash(configY),
+	})
+	for i, want := range []types.Hash{first, second} {
+		o, err := definition.GetDomainInputOrdinal(storage, 1, uint64(i))
+		common.FailIfErr(t, err)
+		if o.InputChainValueAfter != want {
+			t.Fatalf("input %d: chain value %s want %s", i, o.InputChainValueAfter, want)
+		}
+	}
+	if types.NewHash(configX) == types.NewHash(configY) {
+		t.Fatal("the two runtime configs hash alike")
 	}
 }
 
@@ -938,11 +1073,11 @@ func TestConsumeChunkedInputRecord_Rejections(t *testing.T) {
 	payloadHash := testHash(0xC0)
 	seedChunkedInputRecord(t, storage, caller, 10, 3, 0, 2)
 
-	_, err := consumeChunkedInputRecord(storage, 1, feeTestAddress(0x0B), payloadHash, 11)
+	_, _, err := consumeChunkedInputRecord(storage, 1, feeTestAddress(0x0B), payloadHash, 11)
 	expectErr(t, "other caller", err, constants.ErrDataNonExistent)
-	_, err = consumeChunkedInputRecord(storage, 1, caller, payloadHash, 11)
+	_, _, err = consumeChunkedInputRecord(storage, 1, caller, payloadHash, 11)
 	expectErr(t, "missing chunk", err, constants.ErrForbiddenParam)
-	_, err = consumeChunkedInputRecord(storage, 1, caller, payloadHash, 10+constants.ChunkedInputExpiryWindow)
+	_, _, err = consumeChunkedInputRecord(storage, 1, caller, payloadHash, 10+constants.ChunkedInputExpiryWindow)
 	expectErr(t, "expired", err, constants.ErrDataNonExistent)
 
 	record, err := definition.GetChunkedInputRecord(storage, 1, caller, payloadHash)
@@ -958,14 +1093,18 @@ func TestConsumeChunkedInputRecord_ReturnsAndDeletes(t *testing.T) {
 	payloadHash := testHash(0xC0)
 	seedChunkedInputRecord(t, storage, caller, 10, 3, 0, 1, 2)
 
-	record, err := consumeChunkedInputRecord(storage, 1, caller, payloadHash, 11)
+	record, chunksHash, err := consumeChunkedInputRecord(storage, 1, caller, payloadHash, 11)
 	common.FailIfErr(t, err)
+	wantHash := types.BytesToHashPanic(crypto.Hash(testHash(0x10).Bytes(), testHash(0x11).Bytes(), testHash(0x12).Bytes()))
+	if chunksHash != wantHash {
+		t.Fatalf("chunks hash %s want %s", chunksHash, wantHash)
+	}
 	if record.ChunkCount != 3 || record.TotalSize != 100 || record.Caller != caller {
 		t.Fatalf("unexpected record %+v", record)
 	}
 	_, err = definition.GetChunkedInputRecord(storage, 1, caller, payloadHash)
 	expectErr(t, "after consume", err, constants.ErrDataNonExistent)
-	_, err = consumeChunkedInputRecord(storage, 1, caller, payloadHash, 11)
+	_, _, err = consumeChunkedInputRecord(storage, 1, caller, payloadHash, 11)
 	expectErr(t, "second consume", err, constants.ErrDataNonExistent)
 	for i := uint32(0); i < 3; i++ {
 		_, err = definition.GetChunkedInputChunk(storage, definition.ChunkedInputChunkKey{ChunkedInputRecordKey: record.ChunkedInputRecordKey, StartHeight: 10, ChunkIndex: i})
@@ -1073,7 +1212,7 @@ func TestSweepExpiredChunkedInputStarts_ConsumedRecordLeavesNothing(t *testing.T
 	w := uint64(constants.ChunkedInputExpiryWindow)
 	a := feeTestAddress(0x0A)
 	enqueueSeed(t, storage, seedChunkedInputRecord(t, storage, a, 10, 2, 0, 1))
-	_, err := consumeChunkedInputRecord(storage, 1, a, testHash(0xC0), 11)
+	_, _, err := consumeChunkedInputRecord(storage, 1, a, testHash(0xC0), 11)
 	common.FailIfErr(t, err)
 
 	common.FailIfErr(t, sweepExpiredChunkedInputStarts(storage, 10+w))
@@ -1143,6 +1282,57 @@ func chunkedInputFinalizeSend(t *testing.T, from types.Address, zts types.ZenonT
 	data, err := definition.ABISettlement.PackMethod(definition.SettlementChunkedInputFinalizeMethodName, uint32(1), testHash(0xC0))
 	common.FailIfErr(t, err)
 	return &nom.AccountBlock{Address: from, TokenStandard: zts, Amount: big.NewInt(amount), Data: data}
+}
+
+// The chain value of a finalize input depends on every stored chunk
+// hash.
+func TestChunkedInputFinalize_ChainBindsChunkHashes(t *testing.T) {
+	method := &SettlementChunkedInputFinalizeMethod{MethodName: definition.SettlementChunkedInputFinalizeMethodName}
+	run := func(altered bool) (types.Hash, types.Address) {
+		base, starter := chunkedInputBase(t, constants.MaxInputGas, 262144)
+		if altered {
+			chunk := &definition.ChunkedInputChunk{
+				ChunkedInputChunkKey: definition.ChunkedInputChunkKey{
+					ChunkedInputRecordKey: definition.ChunkedInputRecordKey{DomainId: 1, Caller: starter, PayloadHash: testHash(0xC0)},
+					StartHeight:           10,
+					ChunkIndex:            1,
+				},
+				ChunkHash: testHash(0x99),
+			}
+			common.FailIfErr(t, chunk.Save(base))
+		}
+		attempt := db.DisableNotFound(base.Snapshot())
+		_, err := method.ReceiveBlock(&chunkedInputContext{storage: attempt, height: 11}, chunkedInputFinalizeSend(t, starter, types.ZnnTokenStandard, 300))
+		common.FailIfErr(t, err)
+		o, err := definition.GetDomainInputOrdinal(attempt, 1, 0)
+		common.FailIfErr(t, err)
+		return o.InputChainValueAfter, starter
+	}
+	plain, starter := run(false)
+	altered, _ := run(true)
+	if plain == altered {
+		t.Fatal("changing a stored chunk hash left the chain value unchanged")
+	}
+
+	header := &definition.ChunkedInputRecord{
+		ChunkedInputRecordKey: definition.ChunkedInputRecordKey{DomainId: 1, Caller: starter, PayloadHash: testHash(0xC0)},
+		TargetContract:        testHash(0xD0),
+		PlasmaLimit:           5000,
+		TotalSize:             100,
+	}
+	chunksHash := types.BytesToHashPanic(crypto.Hash(testHash(0x10).Bytes(), testHash(0x11).Bytes()))
+	runtimeConfig := (&definition.RuntimeConfig{MaxInputGas: constants.MaxInputGas, MaxChunkedPayload: 262144}).Encode()
+	want := definition.NextInputChainValue(types.ZeroHash, &definition.InputRecord{
+		InputEncoding:     header.InputEncoding(types.ZeroHash, chunksHash),
+		GlobalInputIndex:  0,
+		MomentumHeight:    11,
+		L1Sender:          starter,
+		Fee:               big.NewInt(300),
+		RuntimeConfigHash: types.NewHash(runtimeConfig),
+	})
+	if plain != want {
+		t.Fatalf("chain value %s want %s", plain, want)
+	}
 }
 
 // A finalize whose input index is exhausted fails after the record is
@@ -1677,6 +1867,7 @@ func TestAcceptBatch_RefundRelayBoundedByClaimedCredit(t *testing.T) {
 	common.FailIfErr(t, (&definition.AssetConfig{DomainId: batchDomain, AssetId: znn, MaxBatchWithdrawal: big.NewInt(1000)}).Save(storage))
 	seedCounters(t, storage, batchDomain, znn, 10, 0, 0)
 
+	seedPeak(t, storage, batchDomain, relayPeak)
 	elements := encodeAll(refundMsg(0, 0, relayRecipientA, 6), refundMsg(0, 1, relayRecipientB, 1))
 	tree := buildTestTree(elements)
 	common.FailIfErr(t, submitBatch(t, storage, submitHeight0, batchSpec{
@@ -2340,17 +2531,17 @@ func TestOutboxProofRoot_Rejects(t *testing.T) {
 }
 
 func TestOutboxProofRoot_CountBoundaries(t *testing.T) {
-	steps := make([][]byte, 32)
+	steps := make([][]byte, 22)
 	for i := range steps {
 		steps[i] = step(byte(i%2), testHash(byte(i)))
 	}
-	if _, err := outboxProofRoot([]byte("leaf"), proofOf(32, steps...)); err != nil {
-		t.Fatalf("32 steps are read: %v", err)
+	if _, err := outboxProofRoot([]byte("leaf"), proofOf(22, steps...)); err != nil {
+		t.Fatalf("22 steps are read: %v", err)
 	}
 	// The count is rejected before any step is read, so the error is the
-	// same whether or not 33 well-formed steps follow.
-	if _, err := outboxProofRoot([]byte("leaf"), proofOf(33, append(steps, step(0, rootOf(9)))...)); err != constants.ErrForbiddenParam {
-		t.Fatalf("33 steps: got %v want ErrForbiddenParam", err)
+	// same whether or not 23 well-formed steps follow.
+	if _, err := outboxProofRoot([]byte("leaf"), proofOf(23, append(steps, step(0, rootOf(9)))...)); err != constants.ErrForbiddenParam {
+		t.Fatalf("23 steps: got %v want ErrForbiddenParam", err)
 	}
 }
 
@@ -2496,15 +2687,51 @@ func newRelayFixture(t *testing.T, maxBatch, totalDeposited int64, msgs ...wmsg)
 	storage := feeTestStorage()
 	elements := encodeAll(msgs...)
 	tree := buildTestTree(elements)
+	first, last := inputSpan(msgs)
 	common.FailIfErr(t, (&definition.BatchEntry{
 		BatchEntryKey:    definition.BatchEntryKey{DomainId: relayDomain, BatchId: relayBatch},
+		FirstInputSeq:    first,
+		LastInputSeq:     last,
 		OutboxRoot:       tree.root(),
 		FinalizeAtHeight: relayFinalizeAt,
 		AssetFlowSummary: flowSummary(flowEntry(znnAssetId(), 150, 140)),
 	}).Save(storage))
 	common.FailIfErr(t, (&definition.AssetConfig{DomainId: relayDomain, AssetId: znnAssetId(), MaxBatchWithdrawal: big.NewInt(maxBatch)}).Save(storage))
 	seedCounters(t, storage, relayDomain, znnAssetId(), totalDeposited, 0, 0)
+	seedPeak(t, storage, relayDomain, relayPeak)
 	return &relayFixture{storage: storage, elements: elements, tree: tree}
+}
+
+// relayPeak is the highest max_outbox_per_execution the relay fixtures
+// seed for their domain.
+const relayPeak = 32
+
+// inputSpan returns the lowest and highest input index of msgs.
+func inputSpan(msgs []wmsg) (first, last uint64) {
+	first = math.MaxUint64
+	for _, m := range msgs {
+		if m.input < first {
+			first = m.input
+		}
+		if m.input > last {
+			last = m.input
+		}
+	}
+	return first, last
+}
+
+func seedPeak(t *testing.T, storage db.DB, domain uint32, peak uint16) {
+	t.Helper()
+	common.FailIfErr(t, definition.RaisePeakMaxOutboxPerExecution(storage, domain, peak))
+}
+
+// setInputRange rewrites the fixture batch's input range.
+func (f *relayFixture) setInputRange(t *testing.T, first, last uint64) {
+	t.Helper()
+	batch, err := definition.GetBatchEntry(f.storage, relayDomain, relayBatch)
+	common.FailIfErr(t, err)
+	batch.FirstInputSeq, batch.LastInputSeq = first, last
+	common.FailIfErr(t, batch.Save(f.storage))
 }
 
 func seedCounters(t *testing.T, storage db.DB, domain uint32, asset types.Hash, deposited, reserve, released int64) {
@@ -2635,6 +2862,7 @@ func TestRegisterWithdrawal_ProofBoundToDomainAndBatch(t *testing.T) {
 	for _, key := range []definition.BatchEntryKey{{DomainId: 2, BatchId: 0}, {DomainId: relayDomain, BatchId: 1}} {
 		common.FailIfErr(t, (&definition.BatchEntry{BatchEntryKey: key, OutboxRoot: rootOf(0x99), FinalizeAtHeight: 1}).Save(f.storage))
 	}
+	seedPeak(t, f.storage, 2, relayPeak)
 	before := f.relayState(t)
 	for _, key := range []definition.BatchEntryKey{{DomainId: 2, BatchId: 0}, {DomainId: relayDomain, BatchId: 1}} {
 		_, err := relayOutboxMessage(f.storage, relayFinalizeAt, key.DomainId, key.BatchId, f.elements[0], f.tree.proof(0))
@@ -2773,7 +3001,8 @@ func TestRegisterWithdrawal_TotalsArePerBatchAndAsset(t *testing.T) {
 	tree2 := buildTestTree(second)
 	common.FailIfErr(t, (&definition.BatchEntry{
 		BatchEntryKey: definition.BatchEntryKey{DomainId: relayDomain, BatchId: 1},
-		OutboxRoot:    tree2.root(), FinalizeAtHeight: 1, AssetFlowSummary: flowSummary(),
+		FirstInputSeq: 5, LastInputSeq: 5,
+		OutboxRoot: tree2.root(), FinalizeAtHeight: 1, AssetFlowSummary: flowSummary(),
 	}).Save(f.storage))
 	_, err := relayOutboxMessage(f.storage, relayFinalizeAt, relayDomain, 1, second[0], tree2.proof(0))
 	common.FailIfErr(t, err)
@@ -2785,7 +3014,8 @@ func TestRegisterWithdrawal_TotalsArePerBatchAndAsset(t *testing.T) {
 	tree3 := buildTestTree(third)
 	common.FailIfErr(t, (&definition.BatchEntry{
 		BatchEntryKey: definition.BatchEntryKey{DomainId: relayDomain, BatchId: 2},
-		OutboxRoot:    tree3.root(), FinalizeAtHeight: 1, AssetFlowSummary: flowSummary(),
+		FirstInputSeq: 6, LastInputSeq: 6,
+		OutboxRoot: tree3.root(), FinalizeAtHeight: 1, AssetFlowSummary: flowSummary(),
 	}).Save(f.storage))
 	common.FailIfErr(t, (&definition.AssetConfig{DomainId: relayDomain, AssetId: qsrAssetId(), MaxBatchWithdrawal: big.NewInt(100)}).Save(f.storage))
 	seedCounters(t, f.storage, relayDomain, qsrAssetId(), 500, 0, 0)
@@ -2793,9 +3023,10 @@ func TestRegisterWithdrawal_TotalsArePerBatchAndAsset(t *testing.T) {
 	common.FailIfErr(t, err)
 }
 
-func TestRegisterWithdrawal_InputIndexOutsideBatchRangeIsAccepted(t *testing.T) {
+func TestRegisterWithdrawal_InputIndexOutsideBatchRangeIsRejected(t *testing.T) {
 	f := newRelayFixture(t, 1000, 500, contractMsg(1<<40, 7, relayRecipientA, 1))
-	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 0))
+	f.setInputRange(t, 0, 10)
+	f.expectRejected(t, "input index above the batch range", relayFinalizeAt, 0, constants.ErrForbiddenParam)
 }
 
 func TestRegisterWithdrawal_ConservationViolation(t *testing.T) {
@@ -3630,4 +3861,195 @@ func TestRelayOutboxMessage_BurnRejections(t *testing.T) {
 	noConfig := newRelayFixture(t, 1000, 500, qsr)
 	seedCounters(t, noConfig.storage, relayDomain, qsrAssetId(), 500, 0, 0)
 	noConfig.expectRejected(t, "no asset config", relayFinalizeAt, 0, constants.ErrForbiddenParam)
+}
+
+func TestSettlementTimeChallenge_Lifecycle(t *testing.T) {
+	savedWindow := constants.ChallengeValidityWindow
+	constants.ChallengeValidityWindow = 5
+	t.Cleanup(func() { constants.ChallengeValidityWindow = savedWindow })
+	storage := feeTestStorage()
+	hash := types.NewHash([]byte("params"))
+	other := types.NewHash([]byte("other"))
+	const scope = "SetDomainConfig/1"
+	const delay = 10
+
+	call := func(height uint64, params types.Hash) (bool, error) {
+		return settlementTimeChallenge(storage, height, scope, params, delay)
+	}
+	stored := func() *definition.SettlementChallenge {
+		c, err := definition.GetSettlementChallenge(storage, scope)
+		common.FailIfErr(t, err)
+		return c
+	}
+
+	if done, err := call(100, hash); done || err != nil {
+		t.Fatalf("a first call starts the challenge, got %v %v", done, err)
+	}
+	if c := stored(); c.StartHeight != 100 || c.Delay != delay || c.ParamsHash != hash {
+		t.Fatalf("unexpected record %+v", c)
+	}
+	if pending, err := challengePending(storage, scope, 100+delay+5); err != nil || !pending {
+		t.Fatalf("expected the record pending at the last completing height, got %v %v", pending, err)
+	}
+	if pending, err := challengePending(storage, scope, 100+delay+6); err != nil || pending {
+		t.Fatalf("expected the record lapsed one height later, got %v %v", pending, err)
+	}
+	if _, err := call(100+delay-1, hash); err != constants.ErrTimeChallengeNotDue {
+		t.Fatalf("expected ErrTimeChallengeNotDue, got %v", err)
+	}
+	if c := stored(); c.StartHeight != 100 {
+		t.Fatalf("a rejected call must not change the record, got %+v", c)
+	}
+
+	// other params restart the challenge
+	if done, err := call(105, other); done || err != nil || stored().StartHeight != 105 {
+		t.Fatalf("other params restart, got %v %v %+v", done, err, stored())
+	}
+	// the last completing height completes and deletes the record
+	if done, err := call(105+delay+5, other); !done || err != nil {
+		t.Fatalf("expected completion, got %v %v", done, err)
+	}
+	if _, err := definition.GetSettlementChallenge(storage, scope); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected the record deleted, got %v", err)
+	}
+	if pending, err := challengePending(storage, scope, 200); err != nil || pending {
+		t.Fatalf("expected no pending record, got %v %v", pending, err)
+	}
+
+	// a lapsed record restarts
+	call(200, hash)
+	if done, err := call(200+delay+6, hash); done || err != nil || stored().StartHeight != 200+delay+6 {
+		t.Fatalf("expected a restart, got %v %v %+v", done, err, stored())
+	}
+}
+
+func TestSettlementCollectReward_ReceiveHonoursOnlyAGlobalRelayPause(t *testing.T) {
+	storage := feeTestStorage()
+	caller := feeTestAddress(0xA1)
+	deposit, err := definition.GetRewardDeposit(storage, &caller)
+	common.FailIfErr(t, err)
+	deposit.Znn = big.NewInt(70)
+	common.FailIfErr(t, deposit.Save(storage))
+	counters, err := definition.GetFeeCounters(storage)
+	common.FailIfErr(t, err)
+	counters.TotalFeesCollected = big.NewInt(100)
+	counters.TotalFeesBurned = big.NewInt(30)
+	counters.TotalFeesCredited = big.NewInt(70)
+	common.FailIfErr(t, counters.Save(storage))
+
+	method := &SettlementCollectRewardMethod{MethodName: definition.SettlementCollectRewardMethodName}
+	context := &chunkedInputContext{storage: storage, height: 10}
+	send := func() *nom.AccountBlock {
+		return &nom.AccountBlock{
+			Address:       caller,
+			ToAddress:     types.SettlementContract,
+			TokenStandard: types.ZnnTokenStandard,
+			Amount:        big.NewInt(0),
+			Data:          definition.ABISettlement.PackMethodPanic(definition.SettlementCollectRewardMethodName),
+		}
+	}
+
+	// a global relay pause in force rejects the call and keeps the
+	// deposit
+	common.FailIfErr(t, (&definition.PauseState{RelayPaused: true}).SaveGlobal(storage))
+	_, err = method.ReceiveBlock(context, send())
+	common.ExpectError(t, err, constants.ErrSettlementRelayPaused)
+	expectBig(t, "deposit while globally paused", depositOf(t, storage, caller), 70)
+
+	// a lapsed global pause no longer blocks, nor does a domain pause
+	common.FailIfErr(t, (&definition.PauseState{RelayPaused: true, RelayHeight: 5}).SaveDomain(storage, 6))
+	context.height = constants.MaxPauseDuration
+	blocks, err := method.ReceiveBlock(context, send())
+	common.FailIfErr(t, err)
+	if len(blocks) != 1 || blocks[0].Amount.Cmp(big.NewInt(70)) != 0 || blocks[0].ToAddress != caller {
+		t.Fatalf("expected one send of 70 to the caller, got %+v", blocks)
+	}
+	expectBig(t, "deposit after the payout", depositOf(t, storage, caller), 0)
+	after, err := definition.GetFeeCounters(storage)
+	common.FailIfErr(t, err)
+	expectBig(t, "rewards collected", after.TotalRewardsCollected, 70)
+}
+
+func TestRelayOutboxMessage_LeafBounds(t *testing.T) {
+	msgs := []wmsg{
+		contractMsg(1, 0, relayRecipientA, 1),
+		contractMsg(2, 0, relayRecipientA, 1),
+		contractMsg(4, 0, relayRecipientA, 1),
+		contractMsg(5, 0, relayRecipientA, 1),
+		contractMsg(2, relayPeak, relayRecipientA, 1),
+		contractMsg(2, relayPeak+1, relayRecipientA, 1),
+	}
+	f := newRelayFixture(t, 1000, 500, msgs...)
+	f.setInputRange(t, 2, 4)
+
+	f.expectRejected(t, "input below the batch range", relayFinalizeAt, 0, constants.ErrForbiddenParam)
+	f.expectRejected(t, "input above the batch range", relayFinalizeAt, 3, constants.ErrForbiddenParam)
+	f.expectRejected(t, "outbox index above the peak", relayFinalizeAt, 5, constants.ErrForbiddenParam)
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 1))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 2))
+	common.FailIfErr(t, f.relayErr(t, relayFinalizeAt, 4))
+}
+
+func TestRelayOutboxMessage_NoPeakIsDataNonExistent(t *testing.T) {
+	f := newRelayFixture(t, 1000, 500, contractMsg(0, 0, relayRecipientA, 1))
+	common.FailIfErr(t, (&definition.BatchEntry{
+		BatchEntryKey: definition.BatchEntryKey{DomainId: 3, BatchId: relayBatch},
+		OutboxRoot:    f.tree.root(), FinalizeAtHeight: 1,
+	}).Save(f.storage))
+	_, err := relayOutboxMessage(f.storage, relayFinalizeAt, 3, relayBatch, f.elements[0], f.tree.proof(0))
+	expectErr(t, "domain without a peak", err, constants.ErrDataNonExistent)
+}
+
+func TestRelayOutboxMessage_ZeroOutboxRootRelaysNothing(t *testing.T) {
+	f := newRelayFixture(t, 1000, 500, contractMsg(0, 0, relayRecipientA, 1))
+	common.FailIfErr(t, (&definition.BatchEntry{
+		BatchEntryKey: definition.BatchEntryKey{DomainId: relayDomain, BatchId: 1},
+		OutboxRoot:    types.Hash{}, FinalizeAtHeight: 1,
+	}).Save(f.storage))
+	before := f.relayState(t)
+	_, err := relayOutboxMessage(f.storage, relayFinalizeAt, relayDomain, 1, f.elements[0], proofOf(0))
+	expectErr(t, "zero root, zero-step proof", err, constants.ErrForbiddenParam)
+	processed, err := definition.IsOutboxProcessed(f.storage, outboxId(relayDomain, 1, 0, 0))
+	common.FailIfErr(t, err)
+	if processed || f.relayState(t) != before {
+		t.Fatal("a relay against a zero outbox root wrote state")
+	}
+}
+
+func TestSaveCustodyCounters_RejectsAWideCounter(t *testing.T) {
+	storage := feeTestStorage()
+	asset := znnAssetId()
+	seedCounters(t, storage, 1, asset, 100, 40, 0)
+
+	wide := new(big.Int).Add(new(big.Int).Lsh(big.NewInt(1), 256), big.NewInt(5))
+	err := saveCustodyCounters(storage, &definition.ConservationCounters{
+		DomainId: 1, AssetId: asset,
+		TotalDeposited: wide, PendingWithdrawalReserve: new(big.Int), TotalReleased: big.NewInt(7),
+	})
+	expectErr(t, "TotalDeposited at 2^256 + 5", err, constants.ErrSettlementValueOutOfRange)
+	deposited, reserve, released := countersOf(t, storage, 1, asset)
+	if deposited != 100 || reserve != 40 || released != 0 {
+		t.Fatalf("stored counters changed: %d/%d/%d", deposited, reserve, released)
+	}
+}
+
+func TestValidateRuntimeConfig_ChunkedPayloadCeiling(t *testing.T) {
+	config := definition.RuntimeConfig{
+		MaxCallPayload:        constants.MaxCallPayload,
+		MaxInputGas:           constants.MaxInputGas,
+		MaxReturnData:         4096,
+		MaxExecutionResult:    constants.MaxExecutionResult,
+		MaxStateValueSize:     16384,
+		MaxEventsPerExecution: 64,
+		MaxEventDataSize:      1024,
+		MaxTopicsPerEvent:     4,
+		MaxOutboxPerExecution: 32,
+		MaxChunkedPayload:     constants.MaxRuntimeValueCeiling,
+		StorageFees:           definition.StorageFeesSettlementQuota,
+	}
+	if err := validateRuntimeConfig(config.Encode()); err != nil {
+		t.Fatalf("max_chunked_payload at the ceiling: %v", err)
+	}
+	config.MaxChunkedPayload = constants.MaxRuntimeValueCeiling + 1
+	expectErr(t, "max_chunked_payload above the ceiling", validateRuntimeConfig(config.Encode()), constants.ErrForbiddenParam)
 }

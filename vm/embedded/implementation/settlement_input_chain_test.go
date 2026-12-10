@@ -114,8 +114,9 @@ func TestAdmitInput_ChainTakesMomentumFieldsFromTheGivenMomentum(t *testing.T) {
 	common.FailIfErr(t, admitInput(storage, momentum, 1, send, []byte{0xB1}, types.ZeroHash, nil, nil))
 
 	want := definition.NextInputChainValue(types.ZeroHash, &definition.InputRecord{
-		InputEncoding: []byte{0xB1}, MomentumHeight: momentum.Height, MomentumTime: momentum.TimestampUnix,
+		InputEncoding: []byte{0xB1}, GlobalInputIndex: 0, MomentumHeight: momentum.Height, MomentumTime: momentum.TimestampUnix,
 		MomentumHash: momentum.Hash, L1Sender: send.Address, UsedPlasma: send.TotalPlasma,
+		RuntimeConfigHash: types.NewHash(nil),
 	})
 	o, err := definition.GetDomainInputOrdinal(storage, 1, 0)
 	common.FailIfErr(t, err)

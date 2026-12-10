@@ -31,7 +31,22 @@ func TestDefaultBuildHasNoDevnetOverrides(t *testing.T) {
 	if constants.FallbackDelayMin != 60 {
 		t.Errorf("FallbackDelayMin is %d, want 60", constants.FallbackDelayMin)
 	}
+	if want := constants.FeeEpochMomentums / 4; constants.FallbackDelayMax != want || want != 2160 {
+		t.Errorf("FallbackDelayMax is %d, want %d (2160)", constants.FallbackDelayMax, want)
+	}
 	if want := uint64(constants.MomentumsPerEpoch); constants.DomainActivationGrace != want {
 		t.Errorf("DomainActivationGrace is %d, want %d", constants.DomainActivationGrace, want)
+	}
+	if want := uint64(constants.MomentumsPerEpoch); constants.ChallengeValidityWindow != want {
+		t.Errorf("ChallengeValidityWindow is %d, want %d", constants.ChallengeValidityWindow, want)
+	}
+	if want := uint64(2 * constants.MomentumsPerEpoch); constants.MinRuntimeUpgradeDelay != want {
+		t.Errorf("MinRuntimeUpgradeDelay is %d, want %d", constants.MinRuntimeUpgradeDelay, want)
+	}
+	if want := uint64(7 * constants.MomentumsPerEpoch); constants.MaxPauseDuration != want {
+		t.Errorf("MaxPauseDuration is %d, want %d", constants.MaxPauseDuration, want)
+	}
+	if want := uint64(constants.MomentumsPerEpoch); constants.PauseCooldown != want {
+		t.Errorf("PauseCooldown is %d, want %d", constants.PauseCooldown, want)
 	}
 }

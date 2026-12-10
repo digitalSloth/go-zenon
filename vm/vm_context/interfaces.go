@@ -80,4 +80,6 @@ type AccountVmContext interface {
 	IsDynamicPlasmaSporkEnforced() bool
 	IsPtlcSporkEnforced() bool
 	IsOffchainExecutionSporkEnforced() bool
+	IsStateRootSporkEnforced() bool
+	IsEmbeddedRefundSporkEnforced() bool
 }

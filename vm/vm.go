@@ -327,16 +327,6 @@ func (vm *VM) applyTransfer(block *nom.AccountBlock) error {
 	return nil
 }
 
-// isEmbeddedRefundSporkEnforced reports whether EmbeddedRefundSpork is
-// active at the context's momentum. It reads the cache store directly,
-// like the vm_context Is*SporkEnforced methods do, so that the
-// AccountVmContext interface and its test doubles stay unchanged.
-func isEmbeddedRefundSporkEnforced(context vm_context.AccountVmContext) bool {
-	active, err := context.CacheStore().IsSporkActive(types.EmbeddedRefundSpork)
-	common.DealWithErr(err)
-	return active
-}
-
 // isEmbeddedDeposit reports whether sendBlock is a data-less send from
 // one embedded contract to another. Such a send can only be cemented as
 // the refund rollbackEmbedded builds when a contract-to-contract send
@@ -447,7 +437,7 @@ func (vm *VM) generateEmbeddedReceive(fromBlockHash types.Hash) (*nom.AccountBlo
 	// EmbeddedRefundSpork is enforced the contract accepts it as a
 	// deposit and the receive succeeds. Before the spork such a send is
 	// never created: the refund fails in rollbackEmbedded instead.
-	if isEmbeddedDeposit(sendBlock) && isEmbeddedRefundSporkEnforced(vm.context) {
+	if isEmbeddedDeposit(sendBlock) && vm.context.IsEmbeddedRefundSporkEnforced() {
 		vm.context.AddBalance(&sendBlock.TokenStandard, sendBlock.Amount)
 		return vm.finalizeEmbedded(fromBlockHash, nil, nil)
 	}
@@ -508,7 +498,7 @@ func (vm *VM) rollbackEmbedded(fromBlockHash types.Hash, methodErr error) (*nom.
 		// the balance, and the sending contract takes it back as a
 		// deposit (see generateEmbeddedReceive).
 		var err error
-		if types.IsEmbeddedAddress(dBlock.ToAddress) && isEmbeddedRefundSporkEnforced(vm.context) {
+		if types.IsEmbeddedAddress(dBlock.ToAddress) && vm.context.IsEmbeddedRefundSporkEnforced() {
 			err = vm.applyTransfer(dBlock)
 		} else {
 			err = vm.applySend(dBlock)

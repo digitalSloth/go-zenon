@@ -9,96 +9,9 @@ import (
 	"testing"
 
 	"github.com/zenon-network/go-zenon/common"
-	"github.com/zenon-network/go-zenon/common/crypto"
 	"github.com/zenon-network/go-zenon/common/trie"
 	"github.com/zenon-network/go-zenon/common/types"
 )
-
-// TestDumpSettlementSdkFixture writes the packed calldata and time-challenge
-// params hashes the TypeScript SDK asserts against. It runs only when
-// SETTLEMENT_SDK_FIXTURE_OUT names an output file.
-func TestDumpSettlementSdkFixture(t *testing.T) {
-	out := os.Getenv("SETTLEMENT_SDK_FIXTURE_OUT")
-	if out == "" {
-		t.Skip("SETTLEMENT_SDK_FIXTURE_OUT not set")
-	}
-
-	hashA := types.NewHash([]byte("a"))
-	hashB := types.NewHash([]byte("b"))
-	addr := types.ParseAddressPanic("z1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqsggv2f")
-	big1 := new(big.Int).Mul(big.NewInt(123456789), big.NewInt(1_000_000_000_000))
-	big2 := big.NewInt(42)
-	bytesA := []byte{0x01, 0x02, 0x03, 0xff}
-	bytesB := []byte{}
-	runtimeConfigA := (&RuntimeConfig{
-		MaxCallPayload: 8192, MaxInputGas: 100_000_000, MaxReturnData: 4096, MaxExecutionResult: 32768,
-		MaxStateValueSize: 16384, MaxEventsPerExecution: 64, MaxEventDataSize: 1024, MaxTopicsPerEvent: 4,
-		MaxOutboxPerExecution: 32, MaxChunkedPayload: 262144, StorageFees: StorageFeesSettlementQuota,
-	}).Encode()
-
-	type call struct {
-		Method string        `json:"method"`
-		Args   []interface{} `json:"-"`
-		Data   string        `json:"data"`
-	}
-	calls := []call{
-		{Method: "Update", Args: nil},
-		{Method: "CollectReward", Args: nil},
-		{Method: "ReleaseWithdrawals", Args: []interface{}{uint32(7)}},
-		{Method: "RegisterExecutor", Args: []interface{}{addr}},
-		{Method: "SetPeripheryConfig", Args: []interface{}{big1, big2, uint64(60)}},
-		{Method: "RegisterDomain", Args: []interface{}{uint32(3), uint8(0), uint8(0), hashA, runtimeConfigA, uint8(0), uint8(2), uint8(0), bytesA, bytesB, uint8(2), uint8(0), uint8(2), uint8(0), uint64(100800), uint64(201600)}},
-		{Method: "SetDomainConfig", Args: []interface{}{uint32(3), uint64(100800), uint64(201600)}},
-		{Method: "SetAssetConfig", Args: []interface{}{uint32(3), hashB, big1}},
-		{Method: "SetApprovedDAModes", Args: []interface{}{uint32(3), []byte{0}}},
-		{Method: "Pause", Args: []interface{}{uint32(3), true, uint8(1), false}},
-		{Method: "InitiateEscapeHatch", Args: []interface{}{uint32(3)}},
-		{Method: "Deposit", Args: []interface{}{uint32(3), hashA, uint64(500000)}},
-		{Method: "RelayMessage", Args: []interface{}{uint32(3), uint64(9), bytesA, bytesA}},
-		{Method: "ChunkedInputStart", Args: []interface{}{uint32(3), hashA, uint64(500000), hashB, uint64(40000), uint32(3)}},
-		{Method: "ChunkedInputChunk", Args: []interface{}{uint32(3), hashB, uint32(2), types.NewHash(bytesA), bytesA}},
-		{Method: "ChunkedInputFinalize", Args: []interface{}{uint32(3), hashB}},
-		{Method: "CallL2", Args: []interface{}{uint32(3), hashA, uint64(500000), bytesA}},
-		{Method: "BuyStorage", Args: []interface{}{uint32(3), hashA, uint64(1024)}},
-	}
-	for i := range calls {
-		data, err := ABISettlement.PackMethod(calls[i].Method, calls[i].Args...)
-		if err != nil {
-			t.Fatalf("%s: %v", calls[i].Method, err)
-		}
-		calls[i].Data = hex.EncodeToString(data)
-	}
-
-	registerDomainSpecHash := (&DomainRecord{
-		RuntimeKind: 0, GenesisStateRoot: hashA, RuntimeConfig: runtimeConfigA,
-		DomainClass: 0, InputSource: 0, ExecProfile: 2, ForeignProfile: 0,
-		ProfileConfig: bytesA, ChainBinding: bytesB,
-	}).ComputeStfSpecHash()
-	hashHex := func(parts ...[]byte) string { return hex.EncodeToString(crypto.Hash(parts...)) }
-	paramsHashes := map[string]string{
-		"RegisterDomain": hashHex(
-			common.Uint32ToBytes(3), registerDomainSpecHash.Bytes(), []byte{2},
-			common.Uint64ToBytes(100800), common.Uint64ToBytes(201600)),
-		"SetDomainConfig": hashHex(
-			common.Uint32ToBytes(3), common.Uint64ToBytes(100800), common.Uint64ToBytes(201600)),
-		"SetAssetConfig":      hashHex(common.Uint32ToBytes(3), hashB.Bytes(), common.BigIntToBytes(big1)),
-		"SetApprovedDAModes":  hashHex(common.Uint32ToBytes(3), []byte{0}),
-		"InitiateEscapeHatch": hashHex(common.Uint32ToBytes(3)),
-		"SetPeripheryConfig":  hashHex(common.BigIntToBytes(big1), common.BigIntToBytes(big2), common.Uint64ToBytes(60)),
-	}
-
-	fixture := map[string]interface{}{
-		"calls":        calls,
-		"paramsHashes": paramsHashes,
-	}
-	raw, err := json.MarshalIndent(fixture, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(out, append(raw, '\n'), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
 
 type sdkVariable struct {
 	Name   string        `json:"name"`
@@ -193,7 +106,7 @@ func TestDumpSettlementSdkStateFixture(t *testing.T) {
 	treeKey := func(k []byte) []byte {
 		return common.JoinBytes([]byte{0x03}, types.SettlementContract.Bytes(), []byte{0x04}, k)
 	}
-	challengeData, err := ABICommon.PackVariable(timeChallengeInfoVariableName, "SetDomainConfig/3", types.NewHash([]byte("p")), uint64(77))
+	challengeData, err := ABISettlement.PackVariable(settlementChallengeVariableName, "SetDomainConfig/3", types.NewHash([]byte("p")), uint64(77), uint64(6))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,7 +120,7 @@ func TestDumpSettlementSdkStateFixture(t *testing.T) {
 		{"domainConfig/3", treeKey(common.JoinBytes(domainConfigPrefix, uint32ToBytesBE(3))), packed[domainConfigVariableName]},
 		{"batchEntry/3/0", treeKey(common.JoinBytes(batchEntryPrefix, uint32ToBytesBE(3), uint64ToBytesBE(0))), packed[BatchEntryVariableName]},
 		{"processedOutbox", treeKey(common.JoinBytes(processedOutboxPrefix, types.NewHash([]byte("o")).Bytes())), []byte{0x01}},
-		{"timeChallenge/SetDomainConfig/3", treeKey(common.JoinBytes([]byte{135}, crypto.Hash([]byte("SetDomainConfig/3")))), challengeData},
+		{"settlementChallenge/SetDomainConfig/3", treeKey(settlementChallengeKey("SetDomainConfig/3")), challengeData},
 		{"other", common.JoinBytes([]byte{0x03}, types.PlasmaContract.Bytes(), []byte{0x04}, []byte("x")), []byte("unrelated")},
 	}
 	var paths []trie.Path
@@ -236,10 +149,83 @@ func TestDumpSettlementSdkStateFixture(t *testing.T) {
 	}
 	proofs = append(proofs, sdkProofEntry{Label: "domainRecord/99", Key: hex.EncodeToString(absentKey), Proof: hex.EncodeToString(proof), Absent: true})
 
+	const (
+		domain       = uint32(3)
+		u64Base      = uint64(1) << 32
+		chunkIndex   = uint32(2)
+		pillarName   = "pillar-a"
+		challengeKey = "SetDomainConfig/3"
+	)
+	var (
+		assetId        = types.NewHash([]byte("asset"))
+		payloadHash    = types.NewHash([]byte("payload"))
+		outboxId       = types.NewHash([]byte("outbox"))
+		verifyingKeyId = types.NewHash([]byte("verifying-key"))
+		caller         = types.ParseAddressPanic("z1qxemdeddedxplasmaxxxxxxxxxxxxxxxxsctrp")
+		batchId        = u64Base + 5
+		registration   = u64Base + 6
+		epoch          = u64Base + 7
+		startHeight    = u64Base + 8
+		queueIndex     = u64Base + 9
+		ordinal        = u64Base + 10
+	)
+	recordKey := ChunkedInputRecordKey{DomainId: domain, Caller: caller, PayloadHash: payloadHash}
+	type sdkKey struct {
+		Name string        `json:"name"`
+		Args []interface{} `json:"args"`
+		Key  string        `json:"key"`
+	}
+	mk := func(name string, key []byte, args ...interface{}) sdkKey {
+		if args == nil {
+			args = []interface{}{}
+		}
+		return sdkKey{Name: name, Args: args, Key: hex.EncodeToString(key)}
+	}
+	keys := []sdkKey{
+		mk("domainRecord", (&DomainRecordKey{DomainId: domain}).Key(), domain),
+		mk("batchEntry", (&BatchEntryKey{DomainId: domain, BatchId: batchId}).Key(), domain, batchId),
+		mk("inputSequenceCursor", InputSequenceCursorKey(domain), domain),
+		mk("receivedInputCounter", receivedInputCounterKey),
+		mk("rotationChangedHeight", rotationChangedHeightKey),
+		mk("cumulativeDepositTotal", getCumulativeDepositTotalKey(domain, assetId), domain, assetId.String()),
+		mk("conservationCounters", getConservationCountersKey(domain, assetId), domain, assetId.String()),
+		mk("releaseQueueEntry", (&ReleaseQueueEntryKey{DomainId: domain, RegistrationIndex: registration}).Key(), domain, registration),
+		mk("releaseQueueMeta", ReleaseQueueMetaKey(domain), domain),
+		mk("chunkedInputRecord", recordKey.Key(), domain, caller.String(), payloadHash.String()),
+		mk("processedOutbox", ProcessedOutboxKey(outboxId), outboxId.String()),
+		mk("executorSetMember", ExecutorSetMemberKey(pillarName), pillarName),
+		mk("peripheryConfig", peripheryConfigKey),
+		mk("assetRegistry", getAssetRegistryKey(domain, assetId), domain, assetId.String()),
+		mk("messageState", getMessageStateKey(outboxId), outboxId.String()),
+		mk("validityKeyRegistry", getValidityKeyRegistryKey(verifyingKeyId), verifyingKeyId.String()),
+		mk("globalPauseState", GlobalPauseStateKey()),
+		mk("domainPauseState", DomainPauseStateKey(domain), domain),
+		mk("domainConfig", getDomainConfigKey(domain), domain),
+		mk("assetConfig", AssetConfigKey(domain, assetId), domain, assetId.String()),
+		mk("approvedDAModeSet", getApprovedDAModeSetKey(domain), domain),
+		mk("domainCounter", domainCounterKey),
+		mk("pendingFee", getPendingFeeKey(epoch, pillarName), epoch, pillarName),
+		mk("feeEpoch", getFeeEpochKey(epoch), epoch),
+		mk("feeCounters", feeCountersKey),
+		mk("chunkedInputChunk", (&ChunkedInputChunkKey{ChunkedInputRecordKey: recordKey, StartHeight: startHeight, ChunkIndex: chunkIndex}).Key(),
+			domain, caller.String(), payloadHash.String(), startHeight, chunkIndex),
+		mk("chunkedInputStartQueueEntry", (&ChunkedInputStartQueueEntry{Index: queueIndex}).key(), queueIndex),
+		mk("chunkedInputStartQueueMeta", chunkedInputStartQueueMetaKey),
+		mk("domainInputCounter", DomainInputCounterKey(domain), domain),
+		mk("domainInputOrdinal", DomainInputOrdinalKey(domain, ordinal), domain, ordinal),
+		mk("releaseRateLimit", getReleaseRateLimitKey(domain), domain),
+		mk("batchWithdrawalTotal", getBatchWithdrawalTotalKey(domain, batchId, assetId), domain, batchId, assetId.String()),
+		mk("inputChainHead", InputChainHeadKey(domain), domain),
+		mk("settlementChallenge", settlementChallengeKey(challengeKey), challengeKey),
+		mk("peakMaxOutbox", getPeakMaxOutboxKey(domain), domain),
+		mk("lastInputMomentum", LastInputMomentumKey(domain), domain),
+	}
+
 	raw, err := json.MarshalIndent(map[string]interface{}{
 		"variables": variables,
 		"root":      root.String(),
 		"proofs":    proofs,
+		"keys":      keys,
 	}, "", "  ")
 	if err != nil {
 		t.Fatal(err)

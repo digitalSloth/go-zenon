@@ -23,14 +23,13 @@ func TestDumpSettlementSdkRpcFixture(t *testing.T) {
 	domain := &SettlementDomainInfo{
 		DomainId: 3, DomainClass: 0, RuntimeKind: 0, StfSpecHash: h(1), GenesisStateRoot: h(12), RuntimeConfig: []byte{0, 1, 2, 3}, InputSource: 0,
 		ExecProfile: 2, ForeignProfile: 0, ProfileConfig: []byte{1, 2, 3}, ChainBinding: []byte{},
-		MinExecutors: 2, ProposerPolicy: 0, FinalityModel: 2, Status: 0,
+		ProposerPolicy: 0, FinalityModel: 2, Status: 0,
 		BacklogSinceHeight: 777, ActivationHeight: 123,
 		WithdrawalDelay: 100800, RuntimeUpgradeDelay: 201600, ApprovedDAModes: []int{0},
-		PauseState:         &SettlementPauseState{SubmitPaused: false, RelayPaused: true},
+		PauseState:         &SettlementPauseState{SubmitPaused: false, RelayPaused: true, RelayEndHeight: 4000},
 		InputCursor:        &SettlementInputCursor{ConsumedInputCount: 7, NextBatchId: 2},
 		ReceivedInputCount: 11,
 		InputChainHead:     h(15),
-		EscapeHatch:        &SettlementEscapeHatch{TriggeredAtHeight: 555},
 	}
 	domainBare := &SettlementDomainInfo{
 		DomainId: 4, StfSpecHash: h(2), GenesisStateRoot: h(13), RuntimeConfig: []byte{}, ProfileConfig: []byte{}, ChainBinding: []byte{},
@@ -48,7 +47,7 @@ func TestDumpSettlementSdkRpcFixture(t *testing.T) {
 		ChunkCount: 3, StartHeight: 100, ReceivedCount: 2, ExpiresAtHeight: 2980, IsExpired: false,
 	}
 	asset := &SettlementAssetInfo{
-		DomainId: 3, AssetId: h(12), MaxBatchWithdrawal: "100000000000000", CumulativeDeposited: "500",
+		DomainId: 3, AssetId: h(12), MaxBatchWithdrawal: "100000000000000", CumulativeDeposited: "500", CumulativeCredited: "150",
 		TotalDeposited: "400", PendingWithdrawalReserve: "30", TotalReleased: "20",
 	}
 
@@ -61,14 +60,14 @@ func TestDumpSettlementSdkRpcFixture(t *testing.T) {
 		"batches":             &SettlementBatchList{Count: 1, List: []*SettlementBatch{batch}},
 		"chunkedInputRecord":  record,
 		"chunkedInputRecords": &SettlementChunkedInputRecordList{Count: 1, List: []*SettlementChunkedInputRecord{record}},
-		"pauseState":          &SettlementPauseInfo{Global: &SettlementPauseState{SubmitPaused: true}, Domains: []*SettlementDomainPauseState{{DomainId: 3, RelayPaused: true}}},
+		"pauseState":          &SettlementPauseInfo{Global: &SettlementPauseState{SubmitPaused: true, SubmitEndHeight: 5000}, Domains: []*SettlementDomainPauseState{{DomainId: 3, Status: 1, RelayPaused: true, RelayEndHeight: 4000}}},
 		"peripheryConfig":     &SettlementPeripheryConfig{ZnnPerByteOfPayload: "100", ZnnPerByteOfState: "200", FallbackDelay: 60},
 		"executorSet":         &SettlementExecutorList{Count: 1, List: []*SettlementExecutor{{PillarName: "pillar-one", ExecutorAddress: addr, RegistrationHeight: 50, Status: 0, TimedOut: true, TimedOutEpoch: 6}}},
 		"feeInfo":             &SettlementFeeInfo{TotalFeesCollected: "1000", TotalFeesBurned: "300", TotalFeesCredited: "700", TotalRewardsCollected: "100", PendingEpochHead: &SettlementFeeEpoch{Epoch: 4, FinalityHeight: 9000}},
 		"feeInfoNoHead":       &SettlementFeeInfo{TotalFeesCollected: "0", TotalFeesBurned: "0", TotalFeesCredited: "0", TotalRewardsCollected: "0"},
 		"assetInfo":           asset,
 		"releaseQueue":        &SettlementReleaseQueue{Head: 2, Tail: 3, Count: 1, List: []*SettlementReleaseQueueEntry{{RegistrationIndex: 2, Recipient: addr, AssetId: h(12), Amount: "77", OutboxId: h(13)}}},
-		"timeChallenges":      &SettlementTimeChallengeList{Count: 1, List: []*SettlementTimeChallenge{{MethodName: "SetAssetConfig/3/" + h(12).String(), ParamsHash: h(14), ChallengeStartHeight: 800, DueHeight: 1801}}},
+		"timeChallenges":      &SettlementTimeChallengeList{Count: 1, List: []*SettlementTimeChallenge{{MethodName: "SetAssetConfig/3/" + h(12).String(), ParamsHash: h(14), ChallengeStartHeight: 800, DueHeight: 1800, ExpiresAtHeight: 4681, IsExpired: false}}},
 		"emptyChallenges":     &SettlementTimeChallengeList{Count: 0, List: []*SettlementTimeChallenge{}},
 	}
 	raw, err := json.MarshalIndent(fixture, "", "  ")
