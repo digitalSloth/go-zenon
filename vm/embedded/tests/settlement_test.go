@@ -692,6 +692,34 @@ func TestSettlement_Pause_StateMachine(t *testing.T) {
 	if paused, err := definition.IsSubmitPaused(storage, 2); err != nil || paused {
 		t.Fatalf("expected SUBMIT unaffected for domain 2, got %v err %v", paused, err)
 	}
+
+	// An unregistered domain can neither be paused nor unpaused, so no
+	// pause record for it can reach the any-domain relay scan that halts
+	// fee settlement and CollectReward.
+	for _, step := range []struct {
+		scope  uint8
+		active bool
+	}{
+		{definition.PauseScopeSubmit, true},
+		{definition.PauseScopeRelay, true},
+		{definition.PauseScopeRelay, false},
+	} {
+		call = z.CallContract(pauseStep(g.User5.Address, 9, false, step.scope, step.active))
+		z.InsertNewMomentum()
+		z.InsertNewMomentum()
+		call.Error(t, constants.ErrForbiddenParam)
+	}
+
+	storage = getStorage()
+	if paused, err := definition.IsSubmitPaused(storage, 9); err != nil || paused {
+		t.Fatalf("expected no SUBMIT pause for unregistered domain 9, got %v err %v", paused, err)
+	}
+	if paused, err := definition.IsRelayPausedAnywhere(storage); err != nil || paused {
+		t.Fatalf("expected no RELAY pause anywhere, got %v err %v", paused, err)
+	}
+	if paused, err := definition.IsSubmitPaused(storage, 1); err != nil || !paused {
+		t.Fatalf("expected SUBMIT still paused for domain 1, got %v err %v", paused, err)
+	}
 }
 
 func TestSettlement_InitiateEscapeHatch_Stub(t *testing.T) {
