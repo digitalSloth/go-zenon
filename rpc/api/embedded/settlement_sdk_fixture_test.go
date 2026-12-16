@@ -8,6 +8,27 @@ import (
 	"github.com/zenon-network/go-zenon/common/types"
 )
 
+func TestSettlementPageRange(t *testing.T) {
+	const high = uint64(1) << 32
+	for _, tc := range []struct {
+		name              string
+		page, size        uint32
+		count, start, end uint64
+	}{
+		{"empty", 0, 5, 0, 0, 0},
+		{"past last", 20, 5, 99, 99, 99},
+		{"partial", 19, 5, 99, 95, 99},
+		{"wide counter", 1 << 31, 2, high + 1, high, high + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start, end := settlementPageRange(tc.page, tc.size, tc.count)
+			if start != tc.start || end != tc.end {
+				t.Fatalf("got [%d, %d), want [%d, %d)", start, end, tc.start, tc.end)
+			}
+		})
+	}
+}
+
 // TestDumpSettlementSdkRpcFixture writes the JSON the Settlement RPC types
 // marshal to, for the TypeScript SDK models to decode. It runs only when
 // SETTLEMENT_SDK_RPC_FIXTURE_OUT names an output file.

@@ -157,7 +157,7 @@ type SettlementReleaseQueueEntry struct {
 type SettlementReleaseQueue struct {
 	Head  uint64                         `json:"head"`
 	Tail  uint64                         `json:"tail"`
-	Count int                            `json:"count"`
+	Count uint64                         `json:"count"`
 	List  []*SettlementReleaseQueueEntry `json:"list"`
 }
 
@@ -179,7 +179,7 @@ type SettlementDomainInfoList struct {
 }
 
 type SettlementBatchList struct {
-	Count int                `json:"count"`
+	Count uint64             `json:"count"`
 	List  []*SettlementBatch `json:"list"`
 }
 
@@ -256,6 +256,18 @@ func (a *SettlementApi) GetBatch(domainId uint32, batchId uint64) (*SettlementBa
 	return toSettlementBatch(entry, frontier.Height), nil
 }
 
+func settlementPageRange(pageIndex, pageSize uint32, count uint64) (start, end uint64) {
+	size := uint64(pageSize)
+	start = uint64(pageIndex) * size
+	if start >= count {
+		return count, count
+	}
+	if size > count-start {
+		return start, count
+	}
+	return start, start + size
+}
+
 func (a *SettlementApi) GetBatches(domainId, pageIndex, pageSize uint32) (*SettlementBatchList, error) {
 	if pageSize > api.RpcMaxPageSize {
 		return nil, api.ErrPageSizeParamTooBig
@@ -270,16 +282,16 @@ func (a *SettlementApi) GetBatches(domainId, pageIndex, pageSize uint32) (*Settl
 		return nil, err
 	}
 	count := cursor.NextBatchId
-	start, end := api.GetRange(pageIndex, pageSize, uint32(count))
+	start, end := settlementPageRange(pageIndex, pageSize, count)
 	list := make([]*SettlementBatch, 0)
 	for i := start; i < end; i++ {
-		entry, err := definition.GetBatchEntry(storage, domainId, count-1-uint64(i))
+		entry, err := definition.GetBatchEntry(storage, domainId, count-1-i)
 		if err != nil {
 			return nil, err
 		}
 		list = append(list, toSettlementBatch(entry, frontier.Height))
 	}
-	return &SettlementBatchList{Count: int(count), List: list}, nil
+	return &SettlementBatchList{Count: count, List: list}, nil
 }
 
 func (a *SettlementApi) GetDeployRecord(domainId uint32, deployer types.Address, codeHash types.Hash) (*SettlementDeployRecord, error) {
@@ -452,10 +464,10 @@ func (a *SettlementApi) GetReleaseQueue(domainId, pageIndex, pageSize uint32) (*
 		return nil, err
 	}
 	count := meta.Tail - meta.Head
-	start, end := api.GetRange(pageIndex, pageSize, uint32(count))
+	start, end := settlementPageRange(pageIndex, pageSize, count)
 	list := make([]*SettlementReleaseQueueEntry, 0)
 	for i := start; i < end; i++ {
-		entry, err := definition.GetReleaseQueueEntry(storage, domainId, meta.Head+uint64(i))
+		entry, err := definition.GetReleaseQueueEntry(storage, domainId, meta.Head+i)
 		if err != nil {
 			return nil, err
 		}
@@ -467,7 +479,7 @@ func (a *SettlementApi) GetReleaseQueue(domainId, pageIndex, pageSize uint32) (*
 			OutboxId:          entry.OutboxId,
 		})
 	}
-	return &SettlementReleaseQueue{Head: meta.Head, Tail: meta.Tail, Count: int(count), List: list}, nil
+	return &SettlementReleaseQueue{Head: meta.Head, Tail: meta.Tail, Count: count, List: list}, nil
 }
 
 func (a *SettlementApi) IsOutboxProcessed(outboxId types.Hash) (bool, error) {

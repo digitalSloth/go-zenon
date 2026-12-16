@@ -679,17 +679,46 @@ func TestSettlement_Pause_StateMachine(t *testing.T) {
 	}
 
 	// per-domain SUBMIT pause only affects that domain
-	call = z.CallContract(pauseStep(g.User5.Address, 7, false, definition.PauseScopeSubmit, true))
+	registerDomains(t, z, 1, 2)
+	call = z.CallContract(pauseStep(g.User5.Address, 1, false, definition.PauseScopeSubmit, true))
 	z.InsertNewMomentum()
 	z.InsertNewMomentum()
 	call.Error(t, nil)
 
 	storage = getStorage()
-	if paused, err := definition.IsSubmitPaused(storage, 7); err != nil || !paused {
-		t.Fatalf("expected SUBMIT paused for domain 7, got %v err %v", paused, err)
+	if paused, err := definition.IsSubmitPaused(storage, 1); err != nil || !paused {
+		t.Fatalf("expected SUBMIT paused for domain 1, got %v err %v", paused, err)
 	}
-	if paused, err := definition.IsSubmitPaused(storage, 8); err != nil || paused {
-		t.Fatalf("expected SUBMIT unaffected for domain 8, got %v err %v", paused, err)
+	if paused, err := definition.IsSubmitPaused(storage, 2); err != nil || paused {
+		t.Fatalf("expected SUBMIT unaffected for domain 2, got %v err %v", paused, err)
+	}
+
+	// An unregistered domain can neither be paused nor unpaused, so no
+	// pause record for it can reach the any-domain relay scan that halts
+	// fee settlement and CollectReward.
+	for _, step := range []struct {
+		scope  uint8
+		active bool
+	}{
+		{definition.PauseScopeSubmit, true},
+		{definition.PauseScopeRelay, true},
+		{definition.PauseScopeRelay, false},
+	} {
+		call = z.CallContract(pauseStep(g.User5.Address, 9, false, step.scope, step.active))
+		z.InsertNewMomentum()
+		z.InsertNewMomentum()
+		call.Error(t, constants.ErrForbiddenParam)
+	}
+
+	storage = getStorage()
+	if paused, err := definition.IsSubmitPaused(storage, 9); err != nil || paused {
+		t.Fatalf("expected no SUBMIT pause for unregistered domain 9, got %v err %v", paused, err)
+	}
+	if paused, err := definition.IsRelayPausedAnywhere(storage); err != nil || paused {
+		t.Fatalf("expected no RELAY pause anywhere, got %v err %v", paused, err)
+	}
+	if paused, err := definition.IsSubmitPaused(storage, 1); err != nil || !paused {
+		t.Fatalf("expected SUBMIT still paused for domain 1, got %v err %v", paused, err)
 	}
 }
 
@@ -705,7 +734,9 @@ func TestSettlement_InitiateEscapeHatch_Stub(t *testing.T) {
 	types.NetworkAdmin = g.User5.Address
 	defer func() { types.NetworkAdmin = savedAdmin }()
 
-	domainId := uint32(3)
+	domainId := uint32(1)
+	otherDomain := uint32(2)
+	registerDomains(t, z, domainId, otherDomain)
 
 	call := z.CallContract(initiateEscapeHatchStep(g.User5.Address, domainId))
 	z.InsertNewMomentum()
@@ -722,6 +753,7 @@ func TestSettlement_InitiateEscapeHatch_Stub(t *testing.T) {
 	common.FailIfErr(t, err)
 	z.InsertMomentumsTo(frMom.Height + constants.MinAdministratorDelay)
 
+	settlementCall(t, z, initiateEscapeHatchStep(g.User5.Address, otherDomain), nil)
 	call = z.CallContract(initiateEscapeHatchStep(g.User5.Address, domainId))
 	z.InsertNewMomentum()
 	z.InsertNewMomentum()
@@ -738,6 +770,16 @@ func TestSettlement_InitiateEscapeHatch_Stub(t *testing.T) {
 	common.FailIfErr(t, err)
 	if record.TriggeredAtHeight > completionMom.Height {
 		t.Fatalf("expected triggeredAtHeight <= frontier height, got %d > %d", record.TriggeredAtHeight, completionMom.Height)
+	}
+	if _, err := definition.GetEscapeHatchRecord(context.Storage(), otherDomain); err != constants.ErrDataNonExistent {
+		t.Fatalf("expected the second domain to still be in its challenge period, got %v", err)
+	}
+	advanceMomentums(t, z, constants.MinAdministratorDelay)
+	settlementCall(t, z, initiateEscapeHatchStep(g.User5.Address, otherDomain), nil)
+	otherRecord, err := definition.GetEscapeHatchRecord(settlementStorage(t, z), otherDomain)
+	common.FailIfErr(t, err)
+	if otherRecord.DomainId != otherDomain {
+		t.Fatalf("expected domainId %d, got %d", otherDomain, otherRecord.DomainId)
 	}
 }
 
@@ -905,19 +947,35 @@ func TestSettlement_SetPeripheryConfig_TimeChallenge(t *testing.T) {
 
 func TestSettlement_CollectReward_NothingToWithdraw(t *testing.T) {
 	z := newSettlementZenon(t)
+	registerDomains(t, z, 1)
 	settlementCall(t, z, settlementStep(g.User1.Address, definition.SettlementCollectRewardMethodName), constants.ErrNothingToWithdraw)
 
 	// a SUBMIT-only pause does not block collection
-	settlementCall(t, z, pauseStep(g.User5.Address, 7, false, definition.PauseScopeSubmit, true), nil)
+	settlementCall(t, z, pauseStep(g.User5.Address, 1, false, definition.PauseScopeSubmit, true), nil)
 	settlementCall(t, z, settlementStep(g.User1.Address, definition.SettlementCollectRewardMethodName), constants.ErrNothingToWithdraw)
 }
 
-func TestSettlement_CollectReward_BlockedByRelayPauseOnOneDomain(t *testing.T) {
+func TestSettlement_CollectReward_BlockedByAnyRelayPause(t *testing.T) {
 	z := newSettlementZenon(t)
-	settlementCall(t, z, pauseStep(g.User5.Address, 7, false, definition.PauseScopeRelay, true), nil)
+	registerDomains(t, z, 1, 2)
+	settlementCall(t, z, pauseStep(g.User5.Address, 1, false, definition.PauseScopeRelay, true), nil)
+	storage := settlementStorage(t, z)
+	for _, domain := range []uint32{1, 2} {
+		paused, err := definition.IsRelayPaused(storage, domain)
+		common.FailIfErr(t, err)
+		if paused != (domain == 1) {
+			t.Fatalf("unexpected relay pause %v for domain %d", paused, domain)
+		}
+	}
+	// A relay pause on one domain halts collection network-wide (SPEC §22.4).
+	settlementCall(t, z, settlementStep(g.User1.Address, definition.SettlementCollectRewardMethodName), constants.ErrSettlementRelayPaused)
+	settlementCall(t, z, pauseStep(g.User5.Address, 1, false, definition.PauseScopeRelay, false), nil)
+	settlementCall(t, z, settlementStep(g.User1.Address, definition.SettlementCollectRewardMethodName), constants.ErrNothingToWithdraw)
+
+	settlementCall(t, z, pauseStep(g.User5.Address, 0, true, definition.PauseScopeRelay, true), nil)
 	settlementCall(t, z, settlementStep(g.User1.Address, definition.SettlementCollectRewardMethodName), constants.ErrSettlementRelayPaused)
 
-	settlementCall(t, z, pauseStep(g.User5.Address, 7, false, definition.PauseScopeRelay, false), nil)
+	settlementCall(t, z, pauseStep(g.User5.Address, 0, true, definition.PauseScopeRelay, false), nil)
 	settlementCall(t, z, settlementStep(g.User1.Address, definition.SettlementCollectRewardMethodName), constants.ErrNothingToWithdraw)
 }
 
@@ -1688,6 +1746,19 @@ func newDeployExpiryZenon(t *testing.T) mock.MockZenon {
 	registerDomains(t, z, deployDomain)
 	setBytecodePrice(t, z, 3)
 	return z
+}
+
+func TestSettlement_UpdateSweepsExpiredDeploy(t *testing.T) {
+	z := newDeployExpiryZenon(t)
+	user := g.User1.Address
+	startDeploy(t, z, user, deployCodeHash, 100)
+	record := expectDeployRecord(t, z, user, deployCodeHash)
+	sendChunks(t, z, user, deployCodeHash, deployPayload(100), 0)
+	advanceMomentums(t, z, constants.DeploymentExpiryWindow+constants.UpdateMinNumMomentums)
+	settlementCall(t, z, settlementStep(user, definition.SettlementUpdateMethodName), nil)
+	expectNoDeployRecord(t, z, user, deployCodeHash)
+	expectNoDeployChunk(t, z, user, deployCodeHash, record.StartHeight, 0)
+	expectStartQueue(t, z, 1, 1)
 }
 
 func TestSettlement_Deploy_Expiry(t *testing.T) {
